@@ -5,12 +5,13 @@ import os
 import shutil
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from stat import S_ISREG
 from tempfile import TemporaryDirectory
 
 from . import SUPPORTED_FORMATS
-from .profiles import DEFAULT_MODE, PROFILES
+from .profiles import DEFAULT_EPUB_PNG_TO_JPEG, DEFAULT_MODE, PROFILES
 
 
 @dataclass(frozen=True)
@@ -81,6 +82,8 @@ def compress(
     mode: str = DEFAULT_MODE,
     output_dir: Path | None = None,
     progress: Callable[[int, int], None] | None = None,
+    *,
+    epub_png_to_jpeg: bool = DEFAULT_EPUB_PNG_TO_JPEG,
 ) -> Result:
     source = Path(source).expanduser().absolute()
     if mode not in PROFILES:
@@ -93,7 +96,7 @@ def compress(
     elif extension == ".epub":
         from .epub import compress_epub
 
-        engine = compress_epub
+        engine = partial(compress_epub, png_to_jpeg=epub_png_to_jpeg)
     elif extension == ".azw3":
         from .azw3 import compress_azw3
 
@@ -109,9 +112,11 @@ def compress(
     directory.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix=".bookpress-", dir=directory) as scratch:
         temp = Path(scratch) / ("book" + extension)
-        engine(source, temp, mode, progress or (lambda done, total: None))
+        written = engine(source, temp, mode, progress or (lambda done, total: None))
         if not _same_version(original, source.stat()):
             raise ValueError("압축 중 원본이 변경되었습니다. 다시 시도해 주세요.")
+        if written is False:
+            return Result(None, original.st_size, original.st_size)
         after = temp.stat().st_size
         if not after:
             raise ValueError("압축 결과가 비어 있습니다.")

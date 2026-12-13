@@ -11,6 +11,7 @@ class Profile:
 
 
 DEFAULT_MODE = "recommended"
+DEFAULT_EPUB_PNG_TO_JPEG = True
 PROFILES = {
     "lossless": Profile("무손실 압축", "원본 화질 보존", 0, 0, 0),
     "light": Profile("낮은 압축", "화질 우선", 92, 240, 3200),

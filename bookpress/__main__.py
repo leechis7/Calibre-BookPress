@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 from . import SUPPORTED_FORMATS, __version__
-from .profiles import DEFAULT_MODE, PROFILES
+from .profiles import DEFAULT_EPUB_PNG_TO_JPEG, DEFAULT_MODE, PROFILES
 
 
 def desktop():
@@ -32,6 +32,8 @@ def main():
     parser.add_argument("-m", "--mode", choices=PROFILES, default=DEFAULT_MODE,
                         help="압축 방식 (기본값 recommended)")
     parser.add_argument("-o", "--output-dir", type=Path, help="압축본과 원본 사본을 모을 폴더")
+    parser.add_argument("--epub-png-to-jpeg", action=argparse.BooleanOptionalAction,
+                        default=DEFAULT_EPUB_PNG_TO_JPEG, help="EPUB의 불투명 PNG를 JPEG로 변환 (기본값 켜짐)")
     parser.add_argument("--events", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if not args.files:
@@ -51,7 +53,8 @@ def main():
     failed = False
     for source in args.files:
         try:
-            result = compress(source, args.mode, args.output_dir, progress if args.events else None)
+            result = compress(source, args.mode, args.output_dir, progress if args.events else None,
+                              epub_png_to_jpeg=args.epub_png_to_jpeg)
         except Exception as exc:
             event = {"error": str(exc) or type(exc).__name__}
             event.update(original_copy_event(source, args.output_dir, failure_suffix(exc)))

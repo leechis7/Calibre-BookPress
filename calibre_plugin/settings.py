@@ -5,8 +5,8 @@ from dataclasses import asdict, dataclass
 from calibre.utils.config import JSONConfig
 from qt.core import QComboBox, QDialog, QDialogButtonBox, QFormLayout, QSpinBox, QVBoxLayout
 
-from .engine.profiles import DEFAULT_MODE, PROFILES
-from .engine.settings import FolderPicker, mode_picker
+from .engine.profiles import DEFAULT_EPUB_PNG_TO_JPEG, DEFAULT_MODE, PROFILES
+from .engine.settings import FolderPicker, mode_picker, png_to_jpeg_checkbox
 from .worker import DEFAULT_CPU_PRIORITY, DEFAULT_MINIMUM_SAVINGS
 
 
@@ -29,6 +29,7 @@ class CompressionSettings:
     export_folder: str = ""
     backup_folder: str = ""
     cpu_priority: str = DEFAULT_CPU_PRIORITY
+    epub_png_to_jpeg: bool = DEFAULT_EPUB_PNG_TO_JPEG
 
     @property
     def folder(self):
@@ -38,6 +39,9 @@ class CompressionSettings:
         fields = [f"압축 방식 · {PROFILES[self.mode].label}"]
         if self.destination != "export":
             fields.append(f"최소 절감률 · {self.minimum_savings}%")
+        if self.mode != "lossless":
+            choice = "켜짐" if self.epub_png_to_jpeg else "꺼짐"
+            fields.append(f"EPUB PNG → JPEG · {choice}")
         fields.extend((f"CPU 우선순위 · {CPU_PRIORITIES[self.cpu_priority]}",
                        f"저장 방법 · {DESTINATIONS[self.destination]}"))
         if self.folder:
@@ -55,6 +59,7 @@ def load_settings():
     destination = values.get("destination")
     minimum = values.get("minimum_savings")
     cpu_priority = values.get("cpu_priority")
+    epub_png_to_jpeg = values.get("epub_png_to_jpeg")
     if not isinstance(cpu_priority, str) or cpu_priority not in CPU_PRIORITIES:
         cpu_priority = defaults.cpu_priority
     return CompressionSettings(
@@ -64,6 +69,7 @@ def load_settings():
         export_folder=values["export_folder"] if isinstance(values.get("export_folder"), str) else "",
         backup_folder=values["backup_folder"] if isinstance(values.get("backup_folder"), str) else "",
         cpu_priority=cpu_priority,
+        epub_png_to_jpeg=epub_png_to_jpeg if isinstance(epub_png_to_jpeg, bool) else defaults.epub_png_to_jpeg,
     )
 
 
@@ -80,6 +86,7 @@ class SettingsDialog(QDialog):
         self.form = QFormLayout()
         layout.addLayout(self.form)
         self.mode = mode_picker(settings.mode)
+        self.epub_png_to_jpeg = png_to_jpeg_checkbox(settings.epub_png_to_jpeg, self.mode)
         self.minimum = QSpinBox()
         self.minimum.setRange(0, 100)
         self.minimum.setSuffix("%")
@@ -98,6 +105,7 @@ class SettingsDialog(QDialog):
         self.backup_folder = FolderPicker(settings.backup_folder)
         self.form.addRow("압축 방식", self.mode)
         self.form.addRow("최소 절감률", self.minimum)
+        self.form.addRow("EPUB 이미지", self.epub_png_to_jpeg)
         self.form.addRow("CPU 우선순위", self.cpu_priority)
         self.form.addRow("저장 방법", self.destination)
         self.form.addRow("사본 저장 폴더", self.export_folder)
@@ -125,4 +133,5 @@ class SettingsDialog(QDialog):
     def settings(self):
         return CompressionSettings(self.mode.currentData(), self.minimum.value(), self.destination.currentData(),
                                    self.export_folder.path(), self.backup_folder.path(),
-                                   cpu_priority=self.cpu_priority.currentData())
+                                   cpu_priority=self.cpu_priority.currentData(),
+                                   epub_png_to_jpeg=self.epub_png_to_jpeg.isChecked())

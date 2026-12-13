@@ -17,16 +17,16 @@ ROOT = Path(__file__).resolve().parent.parent
 if __package__ == "bookpress":
     from . import SUPPORTED_FORMATS, __version__
     from .about import add_information_actions
-    from .profiles import DEFAULT_MODE, PROFILES
+    from .profiles import DEFAULT_EPUB_PNG_TO_JPEG, DEFAULT_MODE, PROFILES
     from .runtime import WORKER_FAILED, original_copy_event, worker_command
-    from .settings import FolderPicker, mode_picker
+    from .settings import FolderPicker, mode_picker, png_to_jpeg_checkbox
 else:  # Calibre's bundled Qt is also usable without installing PyQt6.
     sys.path.insert(0, str(ROOT))
     from bookpress import SUPPORTED_FORMATS, __version__
     from bookpress.about import add_information_actions
-    from bookpress.profiles import DEFAULT_MODE, PROFILES
+    from bookpress.profiles import DEFAULT_EPUB_PNG_TO_JPEG, DEFAULT_MODE, PROFILES
     from bookpress.runtime import WORKER_FAILED, original_copy_event, worker_command
-    from bookpress.settings import FolderPicker, mode_picker
+    from bookpress.settings import FolderPicker, mode_picker, png_to_jpeg_checkbox
 
 BOOK_EXTENSIONS = tuple(f".{fmt.lower()}" for fmt in SUPPORTED_FORMATS)
 BOOK_FILTER = " ".join(f"*{name}" for ext in BOOK_EXTENSIONS for name in (ext, ext.upper()))
@@ -172,14 +172,16 @@ class ModeButton(QPushButton):
 
 
 class DefaultsDialog(QDialog):
-    def __init__(self, parent, mode, folder):
+    def __init__(self, parent, mode, folder, epub_png_to_jpeg):
         super().__init__(parent)
         self.setWindowTitle("Bookpress 설정")
         self.resize(580, 175)
         form = QFormLayout(self)
         self.mode = mode_picker(mode)
+        self.epub_png_to_jpeg = png_to_jpeg_checkbox(epub_png_to_jpeg, self.mode)
         self.folder = FolderPicker(folder, "각 원본 파일과 같은 폴더", allow_clear=True)
         form.addRow("기본 압축 방식", self.mode)
+        form.addRow("EPUB 이미지", self.epub_png_to_jpeg)
         form.addRow("기본 저장 위치", self.folder)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
         buttons.button(QDialogButtonBox.StandardButton.Save).setText("저장")
@@ -330,16 +332,20 @@ class Window(QWidget):
         folder = self.preferences.value("compression/folder", "")
         return folder if isinstance(folder, str) else ""
 
+    def saved_epub_png_to_jpeg(self):
+        return self.preferences.value("compression/epub_png_to_jpeg", DEFAULT_EPUB_PNG_TO_JPEG, type=bool)
+
     def apply_defaults(self):
         self.modes[self.saved_mode()].setChecked(True)
         self.update_mode()
         self.set_output_folder(self.saved_folder())
 
     def edit_settings(self):
-        dialog = DefaultsDialog(self, self.saved_mode(), self.saved_folder())
+        dialog = DefaultsDialog(self, self.saved_mode(), self.saved_folder(), self.saved_epub_png_to_jpeg())
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         self.preferences.setValue("compression/mode", dialog.mode.currentData())
+        self.preferences.setValue("compression/epub_png_to_jpeg", dialog.epub_png_to_jpeg.isChecked())
         self.preferences.setValue("compression/folder", dialog.folder.path())
         self.preferences.sync()
         self.apply_defaults()
@@ -348,7 +354,8 @@ class Window(QWidget):
         self.mode = next(key for key, btn in self.modes.items() if btn.isChecked())
         profile = PROFILES[self.mode]
         self.info.setText(
-            f"PDF 목표 {profile.dpi} dpi   ·   EPUB·AZW3 이미지 긴 변 {profile.long_edge:,} px"
+            f"PDF 목표 {profile.dpi} dpi   ·   AZW3 이미지 긴 변 {profile.long_edge:,} px"
+            + ("   ·   EPUB PNG → JPEG" if self.saved_epub_png_to_jpeg() else "")
             if profile.dpi else "PDF·EPUB 파일 구조 최적화 · AZW3 원본 유지"
         )
 
@@ -485,6 +492,8 @@ class Window(QWidget):
         self.result = {}
         program, args = worker_command()
         args.extend(["--events", "--mode", self.mode])
+        if self.books[self.index].suffix.lower() == ".epub" and not self.saved_epub_png_to_jpeg():
+            args.append("--no-epub-png-to-jpeg")
         if self.output_dir:
             args.extend(["-o", str(self.output_dir)])
         args.append(str(self.books[self.index]))

@@ -7,6 +7,7 @@ from calibre.utils.filenames import sanitize_file_name
 from calibre.utils.ipc.simple_worker import WorkerError, fork_job
 
 from .engine.core import Result, compress, copy_original
+from .engine.profiles import DEFAULT_EPUB_PNG_TO_JPEG
 from .native import load_pymupdf
 
 
@@ -15,7 +16,7 @@ DEFAULT_CPU_PRIORITY = "low"
 LOW_CPU_NICENESS = 10
 
 
-def run_compression(source, mode, folder, plugin_path, *, cpu_priority):
+def run_compression(source, mode, folder, plugin_path, *, cpu_priority, epub_png_to_jpeg=DEFAULT_EPUB_PNG_TO_JPEG):
     """Run in a Calibre worker process, independent of the library and GUI."""
     source = Path(source)
     try:
@@ -25,18 +26,19 @@ def run_compression(source, mode, folder, plugin_path, *, cpu_priority):
                 os.setpriority(os.PRIO_PROCESS, 0, LOW_CPU_NICENESS)
         if source.suffix.lower() == ".pdf":
             load_pymupdf(plugin_path)
-        result = compress(source, mode, folder)
+        result = compress(source, mode, folder, epub_png_to_jpeg=epub_png_to_jpeg)
     except (ValueError, OSError, RuntimeError, ImportError) as exc:
         return None, str(exc) or type(exc).__name__
     return (str(result.path) if result.path is not None else None, result.before, result.after), None
 
 
-def compress_book(source, mode, folder, plugin_path, *, cpu_priority=DEFAULT_CPU_PRIORITY):
+def compress_book(source, mode, folder, plugin_path, *, cpu_priority=DEFAULT_CPU_PRIORITY,
+                  epub_png_to_jpeg=DEFAULT_EPUB_PNG_TO_JPEG):
     try:
         result, error = fork_job(
             __name__, "run_compression",
             args=(str(source), mode, str(folder) if folder is not None else None, str(plugin_path)),
-            kwargs={"cpu_priority": cpu_priority},
+            kwargs={"cpu_priority": cpu_priority, "epub_png_to_jpeg": epub_png_to_jpeg},
             # Large books can take several minutes, especially at low priority.
             priority=cpu_priority, timeout=float("inf"), no_output=True,
         )["result"]
@@ -116,7 +118,8 @@ def replace_library_format(db, book_id, fmt, source, compressed, *, backup_folde
 
 
 def export_books(db, books, folder, mode, plugin_path, *, abort, log, notifications,
-                 backup_folder=None, minimum_savings=DEFAULT_MINIMUM_SAVINGS, cpu_priority=DEFAULT_CPU_PRIORITY):
+                 backup_folder=None, minimum_savings=DEFAULT_MINIMUM_SAVINGS, cpu_priority=DEFAULT_CPU_PRIORITY,
+                 epub_png_to_jpeg=DEFAULT_EPUB_PNG_TO_JPEG):
     if folder is not None and not folder.is_dir():
         raise OSError(f"압축 사본 저장 폴더를 찾을 수 없습니다. {folder}")
     saved = unchanged = failed = savings = 0
@@ -133,7 +136,8 @@ def export_books(db, books, folder, mode, plugin_path, *, abort, log, notificati
                 source = Path(scratch) / f"{filename} [{book_id}].{fmt.lower()}"
                 if not db.copy_format_to(book_id, fmt, str(source)):
                     raise ValueError("서재에서 파일을 복사할 수 없습니다.")
-                result = compress_book(source, mode, folder, plugin_path, cpu_priority=cpu_priority)
+                result = compress_book(source, mode, folder, plugin_path, cpu_priority=cpu_priority,
+                                       epub_png_to_jpeg=epub_png_to_jpeg)
                 backup = None
                 keep_original = (
                     folder is None

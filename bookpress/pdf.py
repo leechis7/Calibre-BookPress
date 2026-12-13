@@ -4,9 +4,31 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pymupdf
+from PIL import Image, ImageChops, ImageStat
 from pymupdf import mupdf
 
 from .profiles import PROFILES, Profile
+
+
+_PAGE_BOXES = ("mediabox", "cropbox", "artbox", "bleedbox", "trimbox")
+_PASSIVE_ANNOTATIONS = frozenset({
+    pymupdf.PDF_ANNOT_TEXT, pymupdf.PDF_ANNOT_FREE_TEXT, pymupdf.PDF_ANNOT_HIGHLIGHT,
+    pymupdf.PDF_ANNOT_UNDERLINE, pymupdf.PDF_ANNOT_STRIKE_OUT, pymupdf.PDF_ANNOT_SQUIGGLY,
+    pymupdf.PDF_ANNOT_LINE, pymupdf.PDF_ANNOT_SQUARE, pymupdf.PDF_ANNOT_CIRCLE,
+    pymupdf.PDF_ANNOT_POLYGON, pymupdf.PDF_ANNOT_POLY_LINE, pymupdf.PDF_ANNOT_INK,
+    pymupdf.PDF_ANNOT_STAMP, pymupdf.PDF_ANNOT_CARET, pymupdf.PDF_ANNOT_POPUP,
+})
+# The page checks below cannot establish equivalence for these interactive PDF features.
+_UNVERIFIED_CATALOG_KEYS = ("AcroForm", "AF", "OCProperties", "Collection", "StructTreeRoot",
+                            "AA", "OpenAction", "Names/JavaScript", "Names/Renditions")
+_RENDER_EDGE = 640
+# Measure differences in RGB sample levels. Small variations are expected with lossy JPEG.
+_MAX_MEAN_DIFFERENCE = 8
+_MAX_TILE_DIFFERENCE = 28
+
+
+class InvalidPDFResult(ValueError):
+    """A compressed PDF did not preserve a checked property of the source."""
 
 
 def _check_source(doc: pymupdf.Document) -> None:
@@ -29,6 +51,20 @@ def _check_source(doc: pymupdf.Document) -> None:
         raise ValueError("전자 서명 보호를 위해 서명된 PDF는 건너뜁니다.")
 
 
+def _can_verify(doc: pymupdf.Document) -> bool:
+    catalog = doc.pdf_catalog()
+    if doc.embfile_count() or any(doc.xref_get_key(catalog, key)[0] != "null" for key in _UNVERIFIED_CATALOG_KEYS):
+        return False
+    for page in doc:
+        if doc.xref_get_key(page.xref, "AA")[0] != "null" or doc.xref_get_key(page.xref, "AF")[0] != "null":
+            return False
+        for annotation in page.annots() or ():
+            if (annotation.type[0] not in _PASSIVE_ANNOTATIONS
+                    or any(doc.xref_get_key(annotation.xref, key)[0] != "null" for key in ("A", "AA", "AF"))):
+                return False
+    return True
+
+
 def _rewrite_images(doc: pymupdf.Document, profile: Profile) -> None:
     # Bicubic resampling reaches the requested DPI more closely than the
     # default integer subsampling steps. Leave 1-bit text scans untouched.
@@ -43,37 +79,124 @@ def _rewrite_images(doc: pymupdf.Document, profile: Profile) -> None:
     doc.rewrite_images(options=options)
 
 
+def _stable_link(link):
+    # Compacting the xref table changes object numbers, not the link destination.
+    return {key: value for key, value in link.items() if key != "xref"}
+
+
+def _navigation(doc):
+    toc = [(level, title, page, _stable_link(link)) for level, title, page, link in doc.get_toc(simple=False)]
+    return toc, doc.get_page_labels(), doc.resolve_names()
+
+
+def _book_metadata(doc):
+    metadata = {key: value for key, value in doc.metadata.items() if key not in {"format", "producer", "modDate"}}
+    return metadata, doc.get_xml_metadata()
+
+
+def _annotation_content(page):
+    return [(annotation.type, annotation.rect, annotation.info, annotation.flags, annotation.vertices,
+             annotation.colors, annotation.border, annotation.opacity, annotation.is_open)
+            for annotation in page.annots() or ()]
+
+
+def _page_images(page, lossy):
+    images = page.get_image_info(hashes=not lossy)
+    if lossy:
+        return [(image["bbox"], image["transform"], image["bpc"] == 1, image.get("has-mask")) for image in images]
+    return [(image["bbox"], image["transform"], image["width"], image["height"], image["bpc"],
+             image.get("has-mask"), image["digest"]) for image in images]
+
+
+def _same_render(before, after, lossy):
+    edge = max(before.rect.width, before.rect.height)
+    if edge <= 0:
+        return False
+    scale = min(1, _RENDER_EDGE / edge)
+    matrix = pymupdf.Matrix(scale, scale)
+    original = before.get_pixmap(matrix=matrix, colorspace=pymupdf.csRGB)
+    compressed = after.get_pixmap(matrix=matrix, colorspace=pymupdf.csRGB)
+    if (original.width, original.height) != (compressed.width, compressed.height):
+        return False
+    original_samples, compressed_samples = original.samples, compressed.samples
+    if original_samples == compressed_samples:
+        return True
+    if not lossy:
+        return False
+    size = (original.width, original.height)
+    difference = ImageChops.difference(Image.frombytes("RGB", size, original_samples),
+                                      Image.frombytes("RGB", size, compressed_samples))
+    if max(ImageStat.Stat(difference).mean) > _MAX_MEAN_DIFFERENCE:
+        return False
+    # Regional means catch a blank image or missing region on an otherwise unchanged page.
+    tiles = difference.resize((max(1, (size[0] + 15) // 16), max(1, (size[1] + 15) // 16)), Image.Resampling.BOX)
+    return max(high for _, high in tiles.getextrema()) <= _MAX_TILE_DIFFERENCE
+
+
+def _verify_page(before, after, lossy):
+    if before.rotation != after.rotation or any(getattr(before, box) != getattr(after, box) for box in _PAGE_BOXES):
+        raise InvalidPDFResult("PDF 페이지 크기 또는 방향이 달라졌습니다.")
+    if before.get_texttrace() != after.get_texttrace() or before.get_drawings(extended=True) != after.get_drawings(extended=True):
+        raise InvalidPDFResult("PDF 본문 텍스트 또는 벡터 그림이 달라졌습니다.")
+    if not lossy and before.read_contents() != after.read_contents():
+        raise InvalidPDFResult("무손실 압축 후 PDF 페이지 내용이 달라졌습니다.")
+    if ([_stable_link(link) for link in before.get_links()] != [_stable_link(link) for link in after.get_links()]
+            or _annotation_content(before) != _annotation_content(after)):
+        raise InvalidPDFResult("PDF 페이지의 링크 또는 주석이 달라졌습니다.")
+    if _page_images(before, lossy) != _page_images(after, lossy) or not _same_render(before, after, lossy):
+        raise InvalidPDFResult("PDF 페이지의 이미지 배치 또는 렌더링을 확인할 수 없습니다.")
+
+
+def _verify_result(source, destination, lossy, page_verified):
+    with pymupdf.open(destination) as result:
+        if not result.is_pdf or result.page_count != source.page_count or result.is_repaired:
+            raise InvalidPDFResult("압축한 PDF의 구조 또는 페이지 수를 확인할 수 없습니다.")
+        if _navigation(source) != _navigation(result) or _book_metadata(source) != _book_metadata(result):
+            raise InvalidPDFResult("압축한 PDF의 목차, 페이지 번호 또는 메타데이터가 달라졌습니다.")
+        for index in range(source.page_count):
+            _verify_page(source[index], result[index], lossy)
+            page_verified(index + 1)
+        if result.is_repaired:
+            raise InvalidPDFResult("압축한 PDF를 읽는 중 구조 복구가 필요했습니다.")
+
+
+def _save_candidate(source, destination, profile):
+    with pymupdf.open(source) as doc:
+        if profile is not None:
+            _rewrite_images(doc, profile)
+        options = {"raise_on_repair": True} if pymupdf.pymupdf_version_tuple >= (1, 27) else {}
+        doc.save(destination, garbage=4, deflate=True, deflate_images=True, deflate_fonts=True,
+                 use_objstms=1, compression_effort=80, **options)
+
+
 def compress_pdf(
     source: Path,
     destination: Path,
     mode: str,
     progress: Callable[[int, int], None],
-) -> None:
-    profile = PROFILES[mode]
-    progress(0, 4)
+) -> bool:
+    progress(0, 1)
     try:
-        with pymupdf.open(source) as doc:
-            _check_source(doc)
-            pages = doc.page_count
-            progress(1, 4)
-            if mode != "lossless":
-                _rewrite_images(doc, profile)
-            progress(2, 4)
-            doc.save(
-                destination,
-                garbage=4,
-                deflate=True,
-                deflate_images=True,
-                deflate_fonts=True,
-                use_objstms=1,
-                compression_effort=80,
-            )
-        progress(3, 4)
-        with pymupdf.open(destination) as result:
-            if not result.is_pdf or result.page_count != pages or result.is_repaired:
-                raise ValueError("압축한 PDF의 구조 또는 페이지 수를 확인할 수 없습니다.")
+        with pymupdf.open(source) as original:
+            _check_source(original)
+            if not _can_verify(original):
+                progress(1, 1)
+                return False
+            total = original.page_count + 3
+            progress(1, total)
+            profile = None if mode == "lossless" else PROFILES[mode]
+            try:
+                _save_candidate(source, destination, profile)
+                progress(2, total)
+                _verify_result(original, destination, profile is not None, lambda done: progress(done + 2, total))
+            except (InvalidPDFResult, pymupdf.FileDataError, mupdf.FzErrorBase, RuntimeError) as exc:
+                if profile is None:
+                    raise InvalidPDFResult("압축한 PDF의 내용이나 구조를 확인할 수 없습니다.") from exc
+                _save_candidate(source, destination, None)
+                _verify_result(original, destination, False, lambda done: None)
+            progress(total, total)
+            return True
     except pymupdf.FileDataError as exc:
         raise ValueError("PDF를 열 수 없습니다. 파일 형식과 손상 여부를 확인하세요.") from exc
     except mupdf.FzErrorBase as exc:
         raise ValueError(f"PDF 처리 중 오류가 발생했습니다. {exc}") from exc
-    progress(4, 4)

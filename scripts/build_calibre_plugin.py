@@ -15,8 +15,8 @@ sys.path.insert(0, str(ROOT))
 from bookpress import AUTHOR, VERSION, __version__
 
 PLUGIN_FILES = ("plugin-import-name-bookpress.txt", "ui.py", "settings.py", "worker.py", "native.py")
-ENGINE_FILES = ("__init__.py", "about.py", "azw3.py", "core.py", "epub.py", "images.py", "pdf.py", "profiles.py",
-                "settings.py")
+ENGINE_FILES = ("__init__.py", "about.py", "azw3.py", "core.py", "epub.py", "epub_links.py", "images.py",
+                "pdf.py", "profiles.py", "settings.py")
 PYMUPDF_VERSION = "1.27.2.3"
 # SHA-256 values from https://pypi.org/project/PyMuPDF/1.27.2.3/#files
 WHEELS = {

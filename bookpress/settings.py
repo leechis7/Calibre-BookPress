@@ -1,6 +1,6 @@
 """Qt controls shared by the settings dialogs."""
 
-from PyQt6.QtWidgets import QComboBox, QFileDialog, QHBoxLayout, QLineEdit, QPushButton, QWidget
+from PyQt6.QtWidgets import QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QLineEdit, QPushButton, QWidget
 
 from .profiles import PROFILES
 
@@ -11,6 +11,15 @@ def mode_picker(selected):
         picker.addItem(profile.label, mode)
     picker.setCurrentIndex(picker.findData(selected))
     return picker
+
+
+def png_to_jpeg_checkbox(enabled, mode):
+    checkbox = QCheckBox("PNG를 JPEG로 변환")
+    checkbox.setChecked(enabled)
+    checkbox.setToolTip("EPUB에서 변환 후 용량이 줄어드는 불투명 이미지에 적용합니다. 무손실 압축에서는 PNG를 유지합니다.")
+    checkbox.setEnabled(mode.currentData() != "lossless")
+    mode.currentIndexChanged.connect(lambda: checkbox.setEnabled(mode.currentData() != "lossless"))
+    return checkbox
 
 
 class FolderPicker(QWidget):

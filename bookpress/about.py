@@ -9,6 +9,11 @@ from . import AUTHOR, SUPPORTED_FORMATS, __version__
 
 PROJECT_URL = "https://github.com/leechis7/Calibre-BookPress"
 RELEASE_HISTORY = (
+    ("0.6.0", (
+        "EPUB에서 용량이 줄어드는 불투명 PNG를 JPEG로 변환하고 내부 이미지 링크를 갱신합니다. 기본으로 켜져 있습니다.",
+        "EPUB과 PDF를 저장하기 전에 무결성을 검사합니다. PDF는 모든 페이지를 확인합니다.",
+        "손실 압축 결과가 검증에 실패하면 무손실로 다시 시도하고, 검증을 통과하지 못하면 원본을 보존합니다.",
+    )),
     ("0.5.2", (
         "Calibre 플러그인의 압축을 별도 프로세스에서 실행하며, CPU 우선순위를 선택할 수 있습니다. 기본값은 낮음입니다.",
     )),
