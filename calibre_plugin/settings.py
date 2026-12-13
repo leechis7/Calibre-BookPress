@@ -7,13 +7,17 @@ from qt.core import QComboBox, QDialog, QDialogButtonBox, QFormLayout, QSpinBox,
 
 from .engine.profiles import DEFAULT_MODE, PROFILES
 from .engine.settings import FolderPicker, mode_picker
-from .worker import DEFAULT_MINIMUM_SAVINGS
+from .worker import DEFAULT_CPU_PRIORITY, DEFAULT_MINIMUM_SAVINGS
 
 
 DESTINATIONS = {
     "export": "폴더에 사본 저장",
     "library": "서재 파일 교체 (서재 안에 원본 백업)",
     "backup": "서재 파일 교체 (원본을 다른 폴더에 저장)",
+}
+CPU_PRIORITIES = {
+    "low": "낮음 (다른 프로그램 우선)",
+    "normal": "보통",
 }
 
 
@@ -24,15 +28,18 @@ class CompressionSettings:
     destination: str = "backup"
     export_folder: str = ""
     backup_folder: str = ""
+    cpu_priority: str = DEFAULT_CPU_PRIORITY
 
     @property
     def folder(self):
         return {"export": self.export_folder, "backup": self.backup_folder}.get(self.destination)
 
     def summary(self):
-        fields = [f"압축 방식 · {PROFILES[self.mode].label}", f"저장 방법 · {DESTINATIONS[self.destination]}"]
+        fields = [f"압축 방식 · {PROFILES[self.mode].label}"]
         if self.destination != "export":
-            fields.insert(1, f"최소 절감률 · {self.minimum_savings}%")
+            fields.append(f"최소 절감률 · {self.minimum_savings}%")
+        fields.extend((f"CPU 우선순위 · {CPU_PRIORITIES[self.cpu_priority]}",
+                       f"저장 방법 · {DESTINATIONS[self.destination]}"))
         if self.folder:
             label = "원본 백업 폴더" if self.destination == "backup" else "사본 저장 폴더"
             fields.append(f"{label} · {self.folder}")
@@ -47,12 +54,16 @@ def load_settings():
     mode = values.get("mode")
     destination = values.get("destination")
     minimum = values.get("minimum_savings")
+    cpu_priority = values.get("cpu_priority")
+    if not isinstance(cpu_priority, str) or cpu_priority not in CPU_PRIORITIES:
+        cpu_priority = defaults.cpu_priority
     return CompressionSettings(
         mode=mode if isinstance(mode, str) and mode in PROFILES else defaults.mode,
         minimum_savings=minimum if type(minimum) is int and 0 <= minimum <= 100 else defaults.minimum_savings,
         destination=destination if isinstance(destination, str) and destination in DESTINATIONS else defaults.destination,
         export_folder=values["export_folder"] if isinstance(values.get("export_folder"), str) else "",
         backup_folder=values["backup_folder"] if isinstance(values.get("backup_folder"), str) else "",
+        cpu_priority=cpu_priority,
     )
 
 
@@ -74,6 +85,11 @@ class SettingsDialog(QDialog):
         self.minimum.setSuffix("%")
         self.minimum.setValue(settings.minimum_savings)
         self.minimum.setToolTip("서재를 교체하려면 실제 절감률이 이 값을 초과해야 합니다.")
+        self.cpu_priority = QComboBox()
+        for key, label in CPU_PRIORITIES.items():
+            self.cpu_priority.addItem(label, key)
+        self.cpu_priority.setCurrentIndex(self.cpu_priority.findData(settings.cpu_priority))
+        self.cpu_priority.setToolTip("낮음은 CPU가 부족할 때 다른 프로그램에 우선권을 줍니다.")
         self.destination = QComboBox()
         for key, label in DESTINATIONS.items():
             self.destination.addItem(label, key)
@@ -82,6 +98,7 @@ class SettingsDialog(QDialog):
         self.backup_folder = FolderPicker(settings.backup_folder)
         self.form.addRow("압축 방식", self.mode)
         self.form.addRow("최소 절감률", self.minimum)
+        self.form.addRow("CPU 우선순위", self.cpu_priority)
         self.form.addRow("저장 방법", self.destination)
         self.form.addRow("사본 저장 폴더", self.export_folder)
         self.form.addRow("원본 백업 폴더", self.backup_folder)
@@ -107,4 +124,5 @@ class SettingsDialog(QDialog):
 
     def settings(self):
         return CompressionSettings(self.mode.currentData(), self.minimum.value(), self.destination.currentData(),
-                                   self.export_folder.path(), self.backup_folder.path())
+                                   self.export_folder.path(), self.backup_folder.path(),
+                                   cpu_priority=self.cpu_priority.currentData())

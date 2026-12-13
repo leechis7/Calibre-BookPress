@@ -103,7 +103,8 @@ class BookpressAction(InterfaceAction):
         job = ThreadedJob(
             "bookpress", f"Bookpress · 파일 {len(books)}개 압축", export_books,
             (db, books, folder, settings.mode, self.plugin_path),
-            {"backup_folder": backup_folder, "minimum_savings": settings.minimum_savings},
+            {"backup_folder": backup_folder, "minimum_savings": settings.minimum_savings,
+             "cpu_priority": settings.cpu_priority},
             Dispatcher(partial(self.compression_finished, db=db, refresh_ids=refresh_ids)),
             killable=False,
         )

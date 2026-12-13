@@ -3,12 +3,42 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from calibre.utils.filenames import sanitize_file_name
+from calibre.utils.ipc.simple_worker import WorkerError, fork_job
 
-from .engine.core import compress, copy_original
+from .engine.core import Result, compress, copy_original
 from .native import load_pymupdf
 
 
 DEFAULT_MINIMUM_SAVINGS = 10
+DEFAULT_CPU_PRIORITY = "low"
+
+
+def run_compression(source, mode, folder, plugin_path):
+    """Run in a Calibre worker process, independent of the library and GUI."""
+    source = Path(source)
+    try:
+        if source.suffix.lower() == ".pdf":
+            load_pymupdf(plugin_path)
+        result = compress(source, mode, folder)
+    except (ValueError, OSError, RuntimeError, ImportError) as exc:
+        return None, str(exc) or type(exc).__name__
+    return (str(result.path) if result.path is not None else None, result.before, result.after), None
+
+
+def compress_book(source, mode, folder, plugin_path, *, cpu_priority=DEFAULT_CPU_PRIORITY):
+    try:
+        result, error = fork_job(
+            __name__, "run_compression",
+            args=(str(source), mode, str(folder) if folder is not None else None, str(plugin_path)),
+            # Large books can take several minutes, especially at low priority.
+            priority=cpu_priority, timeout=float("inf"), no_output=True,
+        )["result"]
+    except WorkerError as exc:
+        raise RuntimeError("압축 프로세스가 작업을 완료하지 못했습니다.") from exc
+    if error is not None:
+        raise ValueError(error)
+    path, before, after = result
+    return Result(Path(path) if path is not None else None, before, after)
 
 
 def _sha256(path):
@@ -79,7 +109,7 @@ def replace_library_format(db, book_id, fmt, source, compressed, *, backup_folde
 
 
 def export_books(db, books, folder, mode, plugin_path, *, abort, log, notifications,
-                 backup_folder=None, minimum_savings=DEFAULT_MINIMUM_SAVINGS):
+                 backup_folder=None, minimum_savings=DEFAULT_MINIMUM_SAVINGS, cpu_priority=DEFAULT_CPU_PRIORITY):
     if folder is not None and not folder.is_dir():
         raise OSError(f"압축 사본 저장 폴더를 찾을 수 없습니다. {folder}")
     saved = unchanged = failed = savings = 0
@@ -91,14 +121,12 @@ def export_books(db, books, folder, mode, plugin_path, *, abort, log, notificati
         label = f"{title} ({fmt})"
         notifications.put((index / total, label))
         try:
-            if fmt == "PDF":
-                load_pymupdf(plugin_path)
             with TemporaryDirectory(prefix="bookpress-calibre-") as scratch:
                 filename = sanitize_file_name(title)[:60].strip(" .") or "책"
                 source = Path(scratch) / f"{filename} [{book_id}].{fmt.lower()}"
                 if not db.copy_format_to(book_id, fmt, str(source)):
                     raise ValueError("서재에서 파일을 복사할 수 없습니다.")
-                result = compress(source, mode, folder)
+                result = compress_book(source, mode, folder, plugin_path, cpu_priority=cpu_priority)
                 backup = None
                 keep_original = (
                     folder is None

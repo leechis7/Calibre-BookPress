@@ -127,6 +127,9 @@ def check_settings(ui, action, jobs, root):
     from calibre_plugins.bookpress.settings import CompressionSettings
 
     check(ui.load_settings() == CompressionSettings(), "New installations have incorrect defaults")
+    has_cpu_priority = hasattr(CompressionSettings, "cpu_priority")
+    if has_cpu_priority:
+        check(ui.load_settings().cpu_priority == "low", "The default CPU priority must be low")
     before = len(jobs)
     with patch.object(ui.SettingsDialog, "exec", return_value=QDialog.DialogCode.Rejected), \
          patch.object(action, "confirm_compression") as confirm:
@@ -141,6 +144,9 @@ def check_settings(ui, action, jobs, root):
         check(not dialog.save_button.isEnabled(), "A folder is required for the default setting")
         dialog.mode.setCurrentIndex(dialog.mode.findData("light"))
         dialog.minimum.setValue(23)
+        if has_cpu_priority:
+            check(dialog.cpu_priority.currentData() == "low", "The settings dialog did not select low by default")
+            dialog.cpu_priority.setCurrentIndex(dialog.cpu_priority.findData("normal"))
         dialog.backup_folder.field.setText(str(folder))
         check(dialog.save_button.isEnabled(), "A configured folder could not be saved")
         return QDialog.DialogCode.Accepted
@@ -148,7 +154,8 @@ def check_settings(ui, action, jobs, root):
     menu_action = next(item for item in action.qaction.menu().actions() if item.text() == "설정…")
     with patch.object(ui.SettingsDialog, "exec", edit):
         menu_action.trigger()
-    expected = CompressionSettings(mode="light", minimum_savings=23, backup_folder=str(folder))
+    priority = {"cpu_priority": "normal"} if has_cpu_priority else {}
+    expected = CompressionSettings(mode="light", minimum_savings=23, backup_folder=str(folder), **priority)
     check(ui.load_settings() == expected, "Settings were not persisted")
 
     with patch.object(action, "confirm_compression", side_effect=("cancel", "start")) as confirm, \
@@ -159,6 +166,17 @@ def check_settings(ui, action, jobs, root):
         edit_again.assert_not_called()
     check(len(jobs) == before + 1, "A confirmed run did not queue a job")
     check(all(call.args[0] == expected for call in confirm.call_args_list), "The summary used different settings")
+    if has_cpu_priority:
+        check("CPU 우선순위 · 보통" in expected.summary(), "The summary omitted the saved CPU priority")
+        check(jobs[-1].kwargs["cpu_priority"] == "normal", "The queued job did not receive the saved CPU priority")
+        config = ui.JSONConfig("plugins/bookpress")
+        saved = config["compression"]
+        legacy = {key: value for key, value in saved.items() if key != "cpu_priority"}
+        config["compression"] = legacy
+        check(ui.load_settings() == CompressionSettings(**legacy), "Older settings were not loaded with low priority")
+        config["compression"] = {**legacy, "cpu_priority": ["high"]}
+        check(ui.load_settings() == CompressionSettings(**legacy), "An invalid CPU priority did not fall back to low")
+        config["compression"] = saved
     jobs.pop()
     print("PASS: first-run settings, persistent values and single compression confirmation")
 
@@ -261,10 +279,11 @@ def check_replacement_threshold(db, book_id, root):
 
     books = [(book_id, "한글 제목", "AZW3")]
     candidate = root / "compressed.azw3"
+    compressor = "compress_book" if hasattr(worker, "compress_book") else "compress"
     for backup_folder in (None, root / "threshold backups"):
         for after in (901, 900, 899):
             should_replace = after == 899
-            with patch.object(worker, "compress", return_value=Result(candidate, 1000, after)), \
+            with patch.object(worker, compressor, return_value=Result(candidate, 1000, after)), \
                  patch.object(worker, "replace_library_format", return_value="backup.azw3") as replace:
                 result = worker.export_books(db, books, None, "recommended", None, abort=Event(), log=Mock(),
                                              notifications=Queue(), backup_folder=backup_folder)
@@ -278,11 +297,32 @@ def check_replacement_threshold(db, book_id, root):
     print("PASS: 9.9% and 10% kept, 10.1% replaced, both backup locations")
 
 
+def check_background_compression(worker, source, root, plugin_path):
+    with patch.object(worker, "fork_job", wraps=worker.fork_job) as launch:
+        result = worker.compress_book(source, "lossless", root, plugin_path)
+    check(result.after < result.before and result.path.is_file(), "The worker did not return the compressed EPUB")
+    launch.assert_called_once()
+    priority = launch.call_args.kwargs["priority"]
+    check(priority == "low", "Compression was not launched with low priority")
+    if hasattr(os, "nice"):
+        niceness = worker.fork_job("os", "nice", args=(0,), priority=priority, no_output=True)["result"]
+        check(niceness >= 10, f"Unexpected worker niceness {niceness}")
+        print(f"Worker niceness: {niceness}")
+    print("PASS: compression ran in a low-priority Calibre worker process")
+    if hasattr(worker, "DEFAULT_CPU_PRIORITY"):
+        with patch.object(worker, "fork_job", wraps=worker.fork_job) as launch:
+            result = worker.compress_book(source, "lossless", root, plugin_path, cpu_priority="normal")
+        check(result.path.is_file(), "The normal-priority worker did not return a compressed EPUB")
+        launch.assert_called_once()
+        check(launch.call_args.kwargs["priority"] == "normal", "The worker ignored normal priority")
+        print("PASS: the Calibre worker can also launch with normal priority")
+
+
 def main():
     app = QApplication([])
     plugin = next(plugin for plugin in initialized_plugins() if plugin.name == "Bookpress")
     has_azw3 = plugin.version >= (0, 3, 0)
-    from calibre_plugins.bookpress import ui
+    from calibre_plugins.bookpress import ui, worker
 
     # Calibre limits Windows library paths to fewer than 89 characters.
     with TemporaryDirectory(prefix="bp-", dir=os.environ.get("RUNNER_TEMP")) as scratch:
@@ -381,6 +421,12 @@ def main():
             check(output.stat().st_size < source.stat().st_size, "The EPUB did not shrink")
             with ZipFile(output) as book:
                 check(book.read("body.xhtml") == body, "The book content changed")
+        if hasattr(worker, "compress_book"):
+            check_background_compression(worker, source, root, action.plugin_path)
+            check("pymupdf" not in sys.modules, "The GUI process loaded the native PDF engine during compression")
+            from calibre_plugins.bookpress.native import load_pymupdf
+
+            load_pymupdf(action.plugin_path)  # Read the compressed test fixtures in this process.
         import pymupdf
         check("bookpress" in Path(pymupdf.__file__).parts, pymupdf.__file__)
         pdf_outputs = sorted(out.glob("*.pdf"))
