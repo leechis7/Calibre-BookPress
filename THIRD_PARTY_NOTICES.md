@@ -1,6 +1,6 @@
 # Licenses and source
 
-Bookpress source is licensed under the GNU Affero General Public License, version 3 only (`AGPL-3.0-only`). See `LICENSE`. The [GitHub releases](https://github.com/leechis7/bookpress/releases) provide the source archive for each release tag, including the build scripts and configuration. The README explains how to rebuild the app with your own library builds. The project license does not replace the licenses of the components below.
+Bookpress source is licensed under the GNU Affero General Public License, version 3 only (`AGPL-3.0-only`). See `LICENSE`. The [GitHub releases](https://github.com/leechis7/Calibre-BookPress/releases) provide the source archive for each release tag, including the build scripts and configuration. The README explains how to rebuild the app with your own library builds. The project license does not replace the licenses of the components below.
 
 The standalone archives include the notices supplied by the installed packages and a `BUILD-VERSIONS.txt` file identifying the Python runtime and package versions. The Calibre plugin includes PyMuPDF wheels with their upstream license notices and uses the Python, Qt and Pillow supplied by Calibre itself.
 

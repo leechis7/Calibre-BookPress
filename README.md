@@ -5,11 +5,11 @@ Bookpress는 PDF·EPUB·AZW3를 컴퓨터 안에서 압축하는 **독립 데스
 - **독립 앱** (Windows·Linux·macOS) — PDF·EPUB·AZW3 여러 권을 끌어다 놓고 한 번에 압축할 수 있습니다. 패키지 실행에 Calibre 설치가 필요 없습니다. [독립 앱 사용 방법](#독립-앱-사용-방법)
 - **Calibre 플러그인** (Calibre 8 이상) — 서재에서 선택한 책을 압축해 폴더에 사본을 저장하거나, 원본을 백업한 뒤 서재 파일을 바로 교체할 수 있습니다. 상단 도구 모음과 책의 우클릭 메뉴에서 실행합니다. [Calibre 설치 및 사용](#calibre-플러그인-설치-및-사용)
 
-Windows·Linux·macOS 독립 앱과 Calibre 설치용 ZIP은 [GitHub Releases](https://github.com/leechis7/bookpress/releases)에서 받을 수 있습니다. Bookpress 소스는 [AGPL-3.0](LICENSE)이며, 배포 파일에 포함된 라이브러리의 라이선스와 소스는 [제3자 소프트웨어 안내](THIRD_PARTY_NOTICES.md)를 참고하세요.
+Windows·Linux·macOS 독립 앱과 Calibre 설치용 ZIP은 [GitHub Releases](https://github.com/leechis7/Calibre-BookPress/releases)에서 받을 수 있습니다. Bookpress 소스는 [AGPL-3.0](LICENSE)이며, 배포 파일에 포함된 라이브러리의 라이선스와 소스는 [제3자 소프트웨어 안내](THIRD_PARTY_NOTICES.md)를 참고하세요.
 
 ## 독립 앱 사용 방법
 
-1. [GitHub Releases](https://github.com/leechis7/bookpress/releases)에서 운영체제에 맞는 파일을 내려받아 실행합니다. Linux에서 소스로 실행할 때는 프로젝트 폴더의 `./run.sh`를 사용합니다.
+1. [GitHub Releases](https://github.com/leechis7/Calibre-BookPress/releases)에서 운영체제에 맞는 파일을 내려받아 실행합니다. Linux에서 소스로 실행할 때는 프로젝트 폴더의 `./run.sh`를 사용합니다.
 2. 파일을 창에 끌어다 놓거나 **파일 선택**을 누릅니다. PDF·EPUB·AZW3를 섞어 여러 권 선택할 수 있습니다.
 3. 압축 방식과 저장 위치를 확인하고 **압축 시작**을 누릅니다. 처음 열면 **권장 압축**이 선택됩니다.
 4. 완료된 행을 두 번 클릭하면 결과 파일이 열립니다. 오류 설명은 상태 칸에 마우스를 올려 확인합니다.
@@ -24,7 +24,7 @@ Windows·Linux·macOS 독립 앱과 Calibre 설치용 ZIP은 [GitHub Releases](h
 
 ## Calibre 플러그인 설치 및 사용
 
-[최신 릴리스에서 Calibre 플러그인 ZIP 다운로드](https://github.com/leechis7/bookpress/releases/latest)
+[최신 릴리스에서 Calibre 플러그인 ZIP 다운로드](https://github.com/leechis7/Calibre-BookPress/releases/latest)
 
 Calibre 8 이상에서 **환경설정 → 플러그인 → 파일에서 플러그인 불러오기**를 열고, 받은 ZIP을 그대로 선택합니다. Calibre를 재시작하면 상단 도구 모음과 서재 책의 우클릭 메뉴에 **Bookpress로 압축**이 추가됩니다. 이후 표시 위치는 **환경설정 → 도구 모음 및 메뉴**에서 바꿀 수 있습니다.
 

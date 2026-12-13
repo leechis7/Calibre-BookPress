@@ -7,7 +7,7 @@ from PyQt6.QtWidgets import QDialog, QDialogButtonBox, QTabWidget, QTextBrowser,
 from . import AUTHOR, SUPPORTED_FORMATS, __version__
 
 
-PROJECT_URL = "https://github.com/leechis7/bookpress"
+PROJECT_URL = "https://github.com/leechis7/Calibre-BookPress"
 RELEASE_HISTORY = (
     ("0.5.2", (
         "Calibre 플러그인의 압축을 별도 프로세스에서 실행하며, CPU 우선순위를 선택할 수 있습니다. 기본값은 낮음입니다.",
