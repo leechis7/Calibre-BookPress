@@ -113,7 +113,7 @@ jobs:
         run: |
           export CALIBRE_CONFIG_DIRECTORY="$RUNNER_TEMP/calibre-config"
           export CALIBRE_CACHE_DIRECTORY="$RUNNER_TEMP/calibre-cache"
-          "$RUNNER_TEMP/calibre/calibre-customize" -a "dist/Bookpress-Calibre-v$BOOKPRESS_VERSION.zip"
+          "$RUNNER_TEMP/calibre/calibre-debug" -e scripts/smoke_calibre_upgrade.py -- "dist/Bookpress-Calibre-v$BOOKPRESS_VERSION.zip"
           "$RUNNER_TEMP/calibre/calibre-debug" -e scripts/smoke_calibre_plugin.py
       - name: Upload installable plugin ZIP
         uses: actions/upload-artifact@v4

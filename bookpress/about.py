@@ -9,6 +9,9 @@ from . import AUTHOR, SUPPORTED_FORMATS, __version__
 
 PROJECT_URL = "https://github.com/leechis7/bookpress"
 RELEASE_HISTORY = (
+    ("0.5.1", (
+        "Calibre를 실행한 상태에서 구버전 플러그인을 업데이트할 때 발생하던 설치 오류를 수정했습니다.",
+    )),
     ("0.5.0", (
         "독립 앱과 Calibre 플러그인에 버전, 제작자, 개정 이력과 프로젝트 링크를 추가했습니다.",
         "독립 앱은 기본 압축 방식과 저장 위치를 기억합니다. Calibre는 저장된 압축 설정을 한 번에 확인합니다.",

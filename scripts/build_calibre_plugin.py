@@ -12,9 +12,9 @@ from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from bookpress import __version__
+from bookpress import AUTHOR, VERSION, __version__
 
-PLUGIN_FILES = ("__init__.py", "plugin-import-name-bookpress.txt", "ui.py", "settings.py", "worker.py", "native.py")
+PLUGIN_FILES = ("plugin-import-name-bookpress.txt", "ui.py", "settings.py", "worker.py", "native.py")
 ENGINE_FILES = ("__init__.py", "about.py", "azw3.py", "core.py", "epub.py", "images.py", "pdf.py", "profiles.py",
                 "settings.py")
 PYMUPDF_VERSION = "1.27.2.3"
@@ -52,6 +52,10 @@ def main():
             wheels = [download.result() for download in downloads]
         staged = directory / output.name
         with ZipFile(staged, "w", compression=ZIP_DEFLATED, compresslevel=9) as archive:
+            # Calibre can reload the plugin entry point while its old engine modules are still cached.
+            entrypoint = (ROOT / "calibre_plugin" / "__init__.py").read_text(encoding="utf-8")
+            entrypoint += f"\nBookpressPlugin.author = {AUTHOR!r}\nBookpressPlugin.version = {VERSION!r}\n"
+            archive.writestr("__init__.py", entrypoint)
             for filename in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
                 archive.write(ROOT / filename, filename)
             for filename in PLUGIN_FILES:
