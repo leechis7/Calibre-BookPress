@@ -193,7 +193,9 @@ def compress_pdf(
                 if profile is None:
                     raise InvalidPDFResult("압축한 PDF의 내용이나 구조를 확인할 수 없습니다.") from exc
                 _save_candidate(source, destination, None)
-                _verify_result(original, destination, False, lambda done: None)
+                # Start the retry with clean rendering state for both documents.
+                with pymupdf.open(source) as retry_original:
+                    _verify_result(retry_original, destination, False, lambda done: None)
             progress(total, total)
             return True
     except pymupdf.FileDataError as exc:
