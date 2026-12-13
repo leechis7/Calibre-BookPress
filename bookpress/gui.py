@@ -5,24 +5,28 @@ import os
 import sys
 from pathlib import Path
 
-from PyQt6.QtCore import QPointF, QProcess, QProcessEnvironment, QRectF, Qt, QThreadPool, QUrl, pyqtSignal
+from PyQt6.QtCore import QPointF, QProcess, QProcessEnvironment, QRectF, QSettings, Qt, QThreadPool, QUrl, pyqtSignal
 from PyQt6.QtGui import QColor, QDesktopServices, QFont, QPainter, QPen, QPolygonF
 from PyQt6.QtWidgets import (
-    QApplication, QButtonGroup, QFileDialog, QFrame, QHBoxLayout, QHeaderView,
-    QLabel, QMessageBox, QPushButton, QStackedWidget, QTreeWidget,
+    QApplication, QButtonGroup, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QHeaderView,
+    QLabel, QMenu, QMessageBox, QPushButton, QStackedWidget, QTreeWidget,
     QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
 ROOT = Path(__file__).resolve().parent.parent
 if __package__ == "bookpress":
-    from . import SUPPORTED_FORMATS
+    from . import SUPPORTED_FORMATS, __version__
+    from .about import add_information_actions
     from .profiles import DEFAULT_MODE, PROFILES
     from .runtime import WORKER_FAILED, original_copy_event, worker_command
+    from .settings import FolderPicker, mode_picker
 else:  # Calibre's bundled Qt is also usable without installing PyQt6.
     sys.path.insert(0, str(ROOT))
-    from bookpress import SUPPORTED_FORMATS
+    from bookpress import SUPPORTED_FORMATS, __version__
+    from bookpress.about import add_information_actions
     from bookpress.profiles import DEFAULT_MODE, PROFILES
     from bookpress.runtime import WORKER_FAILED, original_copy_event, worker_command
+    from bookpress.settings import FolderPicker, mode_picker
 
 BOOK_EXTENSIONS = tuple(f".{fmt.lower()}" for fmt in SUPPORTED_FORMATS)
 BOOK_FILTER = " ".join(f"*{name}" for ext in BOOK_EXTENSIONS for name in (ext, ext.upper()))
@@ -167,17 +171,36 @@ class ModeButton(QPushButton):
         p.drawText(15, 61, self.profile.caption)
 
 
+class DefaultsDialog(QDialog):
+    def __init__(self, parent, mode, folder):
+        super().__init__(parent)
+        self.setWindowTitle("Bookpress 설정")
+        self.resize(580, 175)
+        form = QFormLayout(self)
+        self.mode = mode_picker(mode)
+        self.folder = FolderPicker(folder, "각 원본 파일과 같은 폴더", allow_clear=True)
+        form.addRow("기본 압축 방식", self.mode)
+        form.addRow("기본 저장 위치", self.folder)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        buttons.button(QDialogButtonBox.StandardButton.Save).setText("저장")
+        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("취소")
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        form.addRow(buttons)
+
+
 class Window(QWidget):
     original_copy_finished = pyqtSignal(dict)
 
-    def __init__(self):
+    def __init__(self, preferences=None):
         super().__init__()
-        self.setWindowTitle("Bookpress · 전자책 압축")
+        self.setWindowTitle(f"Bookpress v{__version__} · 전자책 압축")
         self.setObjectName("window")
         self.setAcceptDrops(True)
         self.resize(794, 660)
         self.setMinimumSize(734, 625)
         self.books = []
+        self.preferences = preferences if preferences is not None else QSettings("Bookpress", "Bookpress")
         self.output_dir = None
         self.busy = False
         self.stop_requested = False
@@ -202,6 +225,13 @@ class Window(QWidget):
         header.addWidget(label("Bookpress", "brand"))
         header.addStretch()
         header.addWidget(label(f"{'  ·  '.join(SUPPORTED_FORMATS)}   전자책 압축"))
+        self.settings_button = button("설정", self.edit_settings)
+        header.addWidget(self.settings_button)
+        help_button = QPushButton("도움말")
+        help_menu = QMenu(help_button)
+        add_information_actions(help_menu, self, "독립 앱")
+        help_button.setMenu(help_menu)
+        header.addWidget(help_button)
         layout.addLayout(header)
         self.stack = QStackedWidget()
         drop = QFrame()
@@ -261,7 +291,6 @@ class Window(QWidget):
             options.addWidget(option, 1)
             self.modes[mode] = option
             option.clicked.connect(self.update_mode)
-        self.modes[DEFAULT_MODE].setChecked(True)
         layout.addLayout(options)
         location = QHBoxLayout()
         location.addWidget(label("저장 위치", "section"))
@@ -269,7 +298,7 @@ class Window(QWidget):
         self.folder = label("각 원본 파일과 같은 폴더")
         self.folder.setMinimumWidth(0)
         location.addWidget(self.folder, 1)
-        self.reset = button("기본 위치", self.reset_folder, "plain")
+        self.reset = button("원본 폴더", self.reset_folder, "plain")
         self.reset.hide()
         self.choose = button("폴더 변경", self.choose_folder)
         location.addWidget(self.reset)
@@ -291,7 +320,29 @@ class Window(QWidget):
         self.start.setEnabled(False)
         bottom.addWidget(self.start)
         layout.addLayout(bottom)
+        self.apply_defaults()
+
+    def saved_mode(self):
+        mode = self.preferences.value("compression/mode", DEFAULT_MODE)
+        return mode if isinstance(mode, str) and mode in PROFILES else DEFAULT_MODE
+
+    def saved_folder(self):
+        folder = self.preferences.value("compression/folder", "")
+        return folder if isinstance(folder, str) else ""
+
+    def apply_defaults(self):
+        self.modes[self.saved_mode()].setChecked(True)
         self.update_mode()
+        self.set_output_folder(self.saved_folder())
+
+    def edit_settings(self):
+        dialog = DefaultsDialog(self, self.saved_mode(), self.saved_folder())
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        self.preferences.setValue("compression/mode", dialog.mode.currentData())
+        self.preferences.setValue("compression/folder", dialog.folder.path())
+        self.preferences.sync()
+        self.apply_defaults()
 
     def update_mode(self):
         self.mode = next(key for key, btn in self.modes.items() if btn.isChecked())
@@ -358,19 +409,18 @@ class Window(QWidget):
     def choose_folder(self):
         folder = QFileDialog.getExistingDirectory(self, "저장할 폴더 선택")
         if folder:
-            self.output_dir = Path(folder)
-            self.folder.setToolTip(folder)
-            self.folder.setText(self.folder.fontMetrics().elidedText(
-                folder, Qt.TextElideMode.ElideMiddle, 330))
-            self.reset.show()
-            self.status.setText(FOLDER_SAVE_HINT)
+            self.set_output_folder(folder)
 
     def reset_folder(self):
-        self.output_dir = None
-        self.folder.setText("각 원본 파일과 같은 폴더")
-        self.folder.setToolTip("")
-        self.reset.hide()
-        self.status.setText(DEFAULT_SAVE_HINT)
+        self.set_output_folder("")
+
+    def set_output_folder(self, folder):
+        self.output_dir = Path(folder) if folder else None
+        self.folder.setText(self.folder.fontMetrics().elidedText(folder, Qt.TextElideMode.ElideMiddle, 330)
+                            if folder else "각 원본 파일과 같은 폴더")
+        self.folder.setToolTip(folder)
+        self.reset.setVisible(bool(folder))
+        self.status.setText(FOLDER_SAVE_HINT if folder else DEFAULT_SAVE_HINT)
 
     def open_result(self, row, column):
         path = row.data(0, Qt.ItemDataRole.UserRole)
@@ -385,7 +435,7 @@ class Window(QWidget):
 
     def set_busy(self, value):
         self.busy = value
-        for widget in [self.add, self.clear, self.reset, self.choose, *self.modes.values()]:
+        for widget in [self.add, self.clear, self.reset, self.choose, self.settings_button, *self.modes.values()]:
             widget.setEnabled(not value)
         self.update_remove()
         self.start.setEnabled(True)

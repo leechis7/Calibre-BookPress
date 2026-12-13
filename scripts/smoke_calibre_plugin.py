@@ -1,6 +1,7 @@
 """Run with calibre-debug after installing the plugin into an isolated config."""
 
 from concurrent.futures import ThreadPoolExecutor, TimeoutError
+from contextlib import contextmanager
 from hashlib import sha256
 import os
 from pathlib import Path
@@ -21,7 +22,7 @@ from calibre.db.cache import Cache
 from calibre.ebooks.metadata.book.base import Metadata
 from calibre.gui2 import gprefs
 from calibre.gui2.ui import Main
-from qt.core import QApplication, QMainWindow, QModelIndex
+from qt.core import QApplication, QDialog, QMainWindow, QModelIndex
 
 
 def check(condition, message):
@@ -39,6 +40,29 @@ def check_azw3(path):
     check("한글 본문 확인" in text and "Second chapter text." in text, "The AZW3 text changed")
     titles = {entry.title for entry in get_toc(book).iterdescendants()}
     check({"First chapter", "Second chapter"} <= titles, "The AZW3 table of contents changed")
+
+
+def check_information(action, plugin):
+    from calibre_plugins.bookpress.engine.about import InformationDialog
+
+    actions = [item for item in action.qaction.menu().actions() if not item.isSeparator()]
+    info_actions = actions[-2:]
+    check([item.text() for item in info_actions] == ["Bookpress 정보", "개정 이력"],
+          "Missing items in the toolbar menu")
+    opened = []
+
+    def inspect(dialog):
+        opened.append((dialog.tabs.currentIndex(), dialog.tabs.widget(0).toPlainText(),
+                       dialog.tabs.widget(1).toPlainText()))
+
+    with patch.object(InformationDialog, "exec", inspect):
+        for item in info_actions:
+            item.trigger()
+    check([tab for tab, _, _ in opened] == [0, 1], "The information actions opened the wrong tabs")
+    version = "v" + ".".join(map(str, plugin.version))
+    for _, about, history in opened:
+        check(version in about and plugin.author in about and "Calibre 플러그인" in about, "Wrong plugin information")
+        check(version in history and "v0.4.0" in history and "v0.2.0" in history, "Missing release history")
 
 
 def make_pdf(path):
@@ -68,6 +92,77 @@ def make_pdf(path):
     path.write_bytes(data)
 
 
+@contextmanager
+def compression_choices(ui, action, choices):
+    if hasattr(ui, "load_settings"):
+        from calibre_plugins.bookpress.settings import CompressionSettings
+
+        def settings():
+            return CompressionSettings(
+                choices.mode, choices.minimum, choices.destination,
+                choices.folder if choices.destination == "export" else "",
+                choices.folder if choices.destination == "backup" else "",
+            )
+
+        with patch.object(ui, "load_settings", side_effect=settings), \
+             patch.object(action, "confirm_compression", return_value="start"), \
+             patch.object(action, "edit_settings", return_value=None):
+            yield
+    else:
+        labels = {"lossless": "무손실 압축", "recommended": "권장 압축"}
+        names = {"export": "SAVE_TO_FOLDER", "backup": "REPLACE_WITH_FOLDER_BACKUP", "library": "REPLACE_IN_LIBRARY"}
+
+        def choose(*args):
+            if args[1] == "Bookpress · 저장 방법":
+                return getattr(ui, names[choices.destination]), True
+            return labels[choices.mode], True
+
+        prompts = SimpleNamespace(getItem=choose, getInt=lambda *args: (choices.minimum, True))
+        with patch.object(ui, "QInputDialog", prompts), \
+             patch.object(ui, "QFileDialog", SimpleNamespace(getExistingDirectory=lambda *args: choices.folder)):
+            yield
+
+
+def check_settings(ui, action, jobs, root):
+    from calibre_plugins.bookpress.settings import CompressionSettings
+
+    check(ui.load_settings() == CompressionSettings(), "New installations have incorrect defaults")
+    before = len(jobs)
+    with patch.object(ui.SettingsDialog, "exec", return_value=QDialog.DialogCode.Rejected), \
+         patch.object(action, "confirm_compression") as confirm:
+        action.qaction.trigger()
+        confirm.assert_not_called()
+    check(len(jobs) == before, "An unconfigured backup started a job")
+
+    folder = root / "저장한 백업 폴더"
+    folder.mkdir()
+
+    def edit(dialog):
+        check(not dialog.save_button.isEnabled(), "A folder is required for the default setting")
+        dialog.mode.setCurrentIndex(dialog.mode.findData("light"))
+        dialog.minimum.setValue(23)
+        dialog.backup_folder.field.setText(str(folder))
+        check(dialog.save_button.isEnabled(), "A configured folder could not be saved")
+        return QDialog.DialogCode.Accepted
+
+    menu_action = next(item for item in action.qaction.menu().actions() if item.text() == "설정…")
+    with patch.object(ui.SettingsDialog, "exec", edit):
+        menu_action.trigger()
+    expected = CompressionSettings(mode="light", minimum_savings=23, backup_folder=str(folder))
+    check(ui.load_settings() == expected, "Settings were not persisted")
+
+    with patch.object(action, "confirm_compression", side_effect=("cancel", "start")) as confirm, \
+         patch.object(action, "edit_settings") as edit_again:
+        action.qaction.trigger()
+        check(len(jobs) == before, "A cancelled confirmation queued a job")
+        action.qaction.trigger()
+        edit_again.assert_not_called()
+    check(len(jobs) == before + 1, "A confirmed run did not queue a job")
+    check(all(call.args[0] == expected for call in confirm.call_args_list), "The summary used different settings")
+    jobs.pop()
+    print("PASS: first-run settings, persistent values and single compression confirmation")
+
+
 def check_folder_backup(ui, action, app, jobs, root, book_id, original):
     from calibre_plugins.bookpress import worker
 
@@ -78,42 +173,15 @@ def check_folder_backup(ui, action, app, jobs, root, book_id, original):
     filename = f"한글 제목 [{book_id}]_원본"
     existing = folder / f"{filename}.azw3"
     existing.write_bytes(b"existing backup")
-    steps = []
-
-    def choose_default(*args):
-        selected = args[3][args[4]]
-        if args[1] == "Bookpress · 저장 방법":
-            if hasattr(ui, "DEFAULT_MINIMUM_SAVINGS"):
-                check(steps == ["mode", "minimum"], steps)
-            steps.append("destination")
-            check(selected == ui.REPLACE_WITH_FOLDER_BACKUP, "Folder backup is not the default")
-            return selected, True
-        steps[:] = ["mode"]
-        return "권장 압축", True
-
-    def choose_minimum(*args):
-        check(args[3:6] == (10, 0, 100), "Expected a default minimum of 10%")
-        steps.append("minimum")
-        return minimum, confirmed
-
-    with patch.object(ui, "QInputDialog", SimpleNamespace(getItem=choose_default, getInt=choose_minimum)), \
-         patch.object(ui, "QFileDialog") as dialog, patch.object(ui, "info_dialog") as result_dialog:
+    choices = SimpleNamespace(mode="recommended", minimum=10, destination="backup", folder="")
+    with compression_choices(ui, action, choices), patch.object(ui, "info_dialog") as result_dialog:
         count = len(jobs)
-        if hasattr(ui, "DEFAULT_MINIMUM_SAVINGS"):
-            minimum, confirmed = 10, False
-            action.qaction.trigger()
-            check(len(jobs) == count, "Cancelling the minimum queued a replacement")
-            check(steps == ["mode", "minimum"], steps)
-            dialog.getExistingDirectory.assert_not_called()
-
-        minimum, confirmed = 10, True
-        dialog.getExistingDirectory.return_value = ""
         action.qaction.trigger()
-        check(len(jobs) == count, "Cancelling the backup folder queued a replacement")
+        check(len(jobs) == count, "An unspecified backup folder queued a replacement")
 
-        dialog.getExistingDirectory.return_value = str(folder)
-        if hasattr(ui, "DEFAULT_MINIMUM_SAVINGS"):
-            minimum = 100
+        choices.folder = str(folder)
+        if hasattr(ui, "DEFAULT_MINIMUM_SAVINGS") or hasattr(ui, "load_settings"):
+            choices.minimum = 100
             with patch.object(worker, "copy_original") as copy:
                 action.qaction.trigger()
                 jobs[-1].start_work()
@@ -121,7 +189,7 @@ def check_folder_backup(ui, action, app, jobs, root, book_id, original):
                 copy.assert_not_called()
             check(jobs[-1].result[:3] == (0, len(original), 0), jobs[-1].result)
             check("기준 100% 이하" in result_dialog.call_args.kwargs["det_msg"], "Missing the minimum in the result")
-            minimum = 10
+            choices.minimum = 10
         with patch.object(worker, "copy_original", return_value=existing):
             action.qaction.trigger()
             jobs[-1].start_work()
@@ -271,6 +339,10 @@ def main():
         layout_keys = ("action-layout-toolbar", "action-layout-context-menu")
         initial_layouts = {key: tuple(gprefs[key]) for key in layout_keys}
         action.genesis()
+        if hasattr(ui, "add_information_actions"):
+            check_information(action, plugin)
+        if hasattr(ui, "load_settings"):
+            check_settings(ui, action, jobs, root)
         if plugin.version >= (0, 1, 1):
             for key in layout_keys:
                 check(tuple(gprefs[key]) == (*initial_layouts[key], action.name),
@@ -288,21 +360,17 @@ def main():
                 check(tuple(gprefs[key]) == initial_layouts[key], f"Bookpress restored a removed item: {key}")
             print("PASS: default toolbar and book context menu, no duplicate, saved user preference")
         check("pymupdf" not in sys.modules, "Calibre already loaded PyMuPDF before running Bookpress")
-        def save_choice(*args):
-            return (destination if args[1] == "Bookpress · 저장 방법" else mode), True
-
-        destination = getattr(ui, "SAVE_TO_FOLDER", "")
-        with patch.object(ui, "QInputDialog", SimpleNamespace(getItem=save_choice, getInt=lambda *args: (100, True))), \
-             patch.object(ui, "QFileDialog", SimpleNamespace(getExistingDirectory=lambda *args: str(out))), \
-             patch.object(ui, "info_dialog") as result_dialog:
-            for index, mode in enumerate(("무손실 압축", "권장 압축", "권장 압축")):
+        choices = SimpleNamespace(mode="lossless", minimum=100, destination="export", folder=str(out))
+        with compression_choices(ui, action, choices), patch.object(ui, "info_dialog") as result_dialog:
+            for index, mode in enumerate(("lossless", "recommended", "recommended")):
+                choices.mode = mode
                 action.qaction.trigger()
                 check(len(jobs) == index + 1, "The toolbar action did not queue a job")
                 job = jobs[-1]
                 job.start_work()
                 app.processEvents()
                 check(not job.failed, job.details)
-                saved, unchanged = (2, 1) if mode == "무손실 압축" else (3, 0)
+                saved, unchanged = (2, 1) if mode == "lossless" else (3, 0)
                 expected = (saved, unchanged, failures) if has_azw3 else (2, 0, failures)
                 check(job.result[:3] == expected, job.result)
             check(result_dialog.call_count == 3, "The toolbar did not display the results")
@@ -337,21 +405,8 @@ def main():
             check(db.format_hash(good, fmt) == digest, f"The library {fmt} changed")
         check(db.format_hash(bad, "EPUB") == sha256(b"invalid").hexdigest(), "The invalid EPUB changed")
         if plugin.version >= (0, 2, 0):
-            def choose_replace(*args):
-                if args[1] == "Bookpress · 저장 방법":
-                    default = getattr(ui, "REPLACE_WITH_FOLDER_BACKUP", ui.SAVE_TO_FOLDER)
-                    check(args[3][args[4]] == default, "Incorrect default save method")
-                    return ui.REPLACE_IN_LIBRARY, True
-                return mode, True
-
-            def choose_minimum(*args):
-                check(args[3:6] == (10, 0, 100), "Expected a default minimum of 10%")
-                return 10, True
-
-            with patch.object(ui, "QInputDialog", SimpleNamespace(getItem=choose_replace, getInt=choose_minimum)), \
-                 patch.object(ui, "QFileDialog") as folder_dialog, \
-                 patch.object(ui, "info_dialog") as result_dialog:
-                mode = "무손실 압축"
+            choices = SimpleNamespace(mode="lossless", minimum=10, destination="library", folder="")
+            with compression_choices(ui, action, choices), patch.object(ui, "info_dialog") as result_dialog:
                 action.qaction.trigger()
                 first = jobs[-1]
                 first.start_work()
@@ -366,7 +421,7 @@ def main():
                 if has_azw3:
                     check(not db.has_format(good, "ORIGINAL_AZW3"), "Unchanged AZW3 got a backup")
 
-                mode = "권장 압축"
+                choices.mode = "recommended"
                 action.qaction.trigger()
                 second = jobs[-1]
                 second.start_work()
@@ -386,15 +441,14 @@ def main():
                     check(replacement.stat().st_size < azw3.stat().st_size, "The library AZW3 did not shrink")
                     check_azw3(replacement)
                 check(len(refreshes) == 2 and result_dialog.call_count == 2, "The affected library view did not refresh")
-                folder_dialog.getExistingDirectory.assert_not_called()
 
             for fmt, digest in original.items():
                 check(db.restore_original_format(good, f"ORIGINAL_{fmt}"), f"Could not restore {fmt}")
                 check(db.format_hash(good, fmt) == digest, f"Restored {fmt} did not match the original")
 
-            if hasattr(ui, "REPLACE_WITH_FOLDER_BACKUP"):
+            if hasattr(ui, "REPLACE_WITH_FOLDER_BACKUP") or hasattr(ui, "load_settings"):
                 check_folder_backup(ui, action, app, jobs, root, good, original)
-            if hasattr(ui, "DEFAULT_MINIMUM_SAVINGS"):
+            if hasattr(ui, "DEFAULT_MINIMUM_SAVINGS") or hasattr(ui, "load_settings"):
                 check_replacement_threshold(db, good, root)
 
             from calibre_plugins.bookpress.worker import replace_library_format

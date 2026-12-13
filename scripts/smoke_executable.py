@@ -15,10 +15,11 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PyQt6.QtCore import Qt
-from PyQt6.QtWidgets import QApplication
-from bookpress import __version__
-from bookpress.gui import Window
+from PyQt6.QtCore import QSettings, Qt
+from PyQt6.QtWidgets import QApplication, QDialog, QPushButton
+from bookpress import AUTHOR, __version__
+from bookpress.about import InformationDialog
+from bookpress.gui import DefaultsDialog, Window
 from test_azw3 import FIXTURE
 from test_compression import make_epub, make_pdf
 
@@ -30,6 +31,50 @@ def run_gui(window, app):
         app.processEvents()
         time.sleep(0.01)
     assert not window.busy, "GUI compression timed out"
+
+
+def check_information(window):
+    assert f"v{__version__}" in window.windowTitle()
+    help_button = next(button for button in window.findChildren(QPushButton) if button.text() == "도움말")
+    actions = help_button.menu().actions()
+    assert [action.text() for action in actions] == ["Bookpress 정보", "개정 이력"]
+    opened = []
+
+    def inspect(dialog):
+        opened.append((dialog.tabs.currentIndex(), dialog.tabs.widget(0).toPlainText(),
+                       dialog.tabs.widget(1).toPlainText()))
+
+    with patch.object(InformationDialog, "exec", inspect):
+        for action in actions:
+            action.trigger()
+    assert [tab for tab, _, _ in opened] == [0, 1]
+    for _, about, history in opened:
+        assert f"v{__version__}" in about and AUTHOR in about and "독립 앱" in about
+        assert f"v{__version__}" in history and "v0.4.0" in history and "v0.2.0" in history
+
+
+def check_settings(path, target):
+    def edit(dialog):
+        dialog.mode.setCurrentIndex(dialog.mode.findData("light"))
+        dialog.folder.field.setText(str(target))
+        return QDialog.DialogCode.Accepted
+
+    window = Window(QSettings(str(path), QSettings.Format.IniFormat))
+    try:
+        with patch.object(DefaultsDialog, "exec", edit):
+            window.settings_button.click()
+        assert window.mode == "light" and window.output_dir == target
+        window.modes["extreme"].click()
+        window.reset_folder()
+        assert window.mode == "extreme" and window.output_dir is None
+    finally:
+        window.close()
+
+    restored = Window(QSettings(str(path), QSettings.Format.IniFormat))
+    try:
+        assert restored.mode == "light" and restored.output_dir == target
+    finally:
+        restored.close()
 
 
 def main():
@@ -78,6 +123,7 @@ def main():
 
         target = folder / "일괄 결과"
         target.mkdir()
+        check_settings(folder / "saved.ini", target)
         existing = target / "broken_압축실패-파일오류.pdf"
         existing.write_bytes(b"existing")
         result = subprocess.run(
@@ -102,9 +148,10 @@ def main():
         with patch.object(sys, "frozen", True, create=True), patch.object(
             sys, "executable", str(executable)
         ):
-            window = Window()
+            window = Window(QSettings(str(folder / "default.ini"), QSettings.Format.IniFormat))
             window.add_files([str(path) for path in inputs])
             try:
+                check_information(window)
                 run_gui(window, app)
                 assert window.errors == 0 and window.saved == len(inputs), window.status.text()
 
@@ -140,7 +187,7 @@ def main():
                 window.close()
         for path, original in originals.items():
             assert path.read_bytes() == original, f"Original changed: {path}"
-    print("PASS: packaged PDF/EPUB/AZW3 compression, original copies, collisions, Korean paths, GUI workers")
+    print("PASS: version and help menu, packaged PDF/EPUB/AZW3 compression, original copies, collisions, GUI workers")
 
 
 if __name__ == "__main__":

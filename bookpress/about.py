@@ -1,0 +1,71 @@
+"""Version and release information shared by both Bookpress interfaces."""
+
+from html import escape
+
+from PyQt6.QtWidgets import QDialog, QDialogButtonBox, QTabWidget, QTextBrowser, QVBoxLayout
+
+from . import AUTHOR, SUPPORTED_FORMATS, __version__
+
+
+PROJECT_URL = "https://github.com/leechis7/bookpress"
+RELEASE_HISTORY = (
+    ("0.5.0", (
+        "독립 앱과 Calibre 플러그인에 버전, 제작자, 개정 이력과 프로젝트 링크를 추가했습니다.",
+        "독립 앱은 기본 압축 방식과 저장 위치를 기억합니다. Calibre는 저장된 압축 설정을 한 번에 확인합니다.",
+    )),
+    ("0.4.0", (
+        "Calibre에서 외부 폴더에 원본을 백업하는 서재 교체 방식을 기본으로 설정했습니다.",
+        "서재 교체의 최소 절감률을 설정할 수 있게 했습니다. 기본값은 10%입니다.",
+        "두 배포 파일의 이름에 버전을 표시합니다.",
+    )),
+    ("0.3.0", (
+        "독립 앱과 Calibre 플러그인에 DRM 없는 AZW3 압축을 추가했습니다.",
+        "독립 앱은 지정한 폴더에 압축 실패와 원본 유지 파일도 사유를 붙여 저장합니다.",
+    )),
+    ("0.2.0", (
+        "Windows·macOS·Linux 독립 앱과 Calibre 플러그인으로 PDF·EPUB 압축을 공개 배포했습니다.",
+        "Calibre에서 압축 사본 저장과 원본 백업 후 서재 교체를 지원합니다.",
+    )),
+)
+
+
+class InformationDialog(QDialog):
+    def __init__(self, parent, edition, *, history=False):
+        super().__init__(parent)
+        self.setWindowTitle("Bookpress 정보")
+        self.resize(530, 420)
+
+        layout = QVBoxLayout(self)
+        self.tabs = QTabWidget()
+        layout.addWidget(self.tabs)
+        formats = "·".join(SUPPORTED_FORMATS)
+        self.tabs.addTab(self.browser(
+            f"<h1>Bookpress v{__version__}</h1>"
+            f"<p>{escape(edition)} · {formats} 전자책 압축</p>"
+            f"<p><b>제작자</b> {escape(AUTHOR)}<br><b>라이선스</b> AGPL-3.0</p>"
+            f'<p><a href="{PROJECT_URL}">GitHub 프로젝트</a></p>'
+            f'<p><a href="{PROJECT_URL}/releases">다운로드 및 릴리스 노트</a></p>'
+        ), "정보")
+        releases = []
+        for version, changes in RELEASE_HISTORY:
+            items = "".join(f"<li>{escape(change)}</li>" for change in changes)
+            releases.append(f"<h2>v{version}</h2><ul>{items}</ul>")
+        self.tabs.addTab(self.browser("".join(releases)), "개정 이력")
+        self.tabs.setCurrentIndex(int(history))
+
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        buttons.button(QDialogButtonBox.StandardButton.Close).setText("닫기")
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    @staticmethod
+    def browser(html):
+        browser = QTextBrowser()
+        browser.setOpenExternalLinks(True)
+        browser.setHtml(html)
+        return browser
+
+
+def add_information_actions(menu, parent, edition):
+    menu.addAction("Bookpress 정보", lambda: InformationDialog(parent, edition).exec())
+    menu.addAction("개정 이력", lambda: InformationDialog(parent, edition, history=True).exec())

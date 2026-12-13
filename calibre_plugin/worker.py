@@ -45,6 +45,8 @@ def _put_format(db, book_id, fmt, path, digest):
 
 
 def _save_folder_backup(source, folder, digest):
+    if not folder.is_dir():
+        raise OSError(f"원본 백업 폴더를 찾을 수 없습니다. {folder}")
     path = copy_original(source, folder, "원본")
     if _sha256(path) != digest:
         raise OSError(f"폴더에 저장한 백업이 원본과 일치하지 않습니다. {path}")
@@ -78,6 +80,8 @@ def replace_library_format(db, book_id, fmt, source, compressed, *, backup_folde
 
 def export_books(db, books, folder, mode, plugin_path, *, abort, log, notifications,
                  backup_folder=None, minimum_savings=DEFAULT_MINIMUM_SAVINGS):
+    if folder is not None and not folder.is_dir():
+        raise OSError(f"압축 사본 저장 폴더를 찾을 수 없습니다. {folder}")
     saved = unchanged = failed = savings = 0
     details = []
     total = len(books)
