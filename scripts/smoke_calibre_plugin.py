@@ -304,8 +304,20 @@ def check_background_compression(worker, source, root, plugin_path):
     launch.assert_called_once()
     priority = launch.call_args.kwargs["priority"]
     check(priority == "low", "Compression was not launched with low priority")
-    if hasattr(os, "nice"):
-        niceness = worker.fork_job("os", "nice", args=(0,), priority=priority, no_output=True)["result"]
+    if hasattr(os, "getpriority"):
+        probe = """
+def compress_and_measure(args, kwargs):
+    from calibre_plugins.bookpress.worker import run_compression
+
+    result, error = run_compression(*args, **kwargs)
+    if error is not None or result[0] is None:
+        raise RuntimeError(error or "Missing compressed output")
+    return os.getpriority(os.PRIO_PROCESS, 0)
+"""
+        call = launch.call_args.kwargs
+        # Simulate a launcher that left the worker at normal priority.
+        niceness = worker.fork_job(probe, "compress_and_measure", args=(call["args"], call["kwargs"]),
+                                   priority="normal", no_output=True, module_is_source_code=True)["result"]
         check(niceness >= 10, f"Unexpected worker niceness {niceness}")
         print(f"Worker niceness: {niceness}")
     print("PASS: compression ran in a low-priority Calibre worker process")

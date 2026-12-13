@@ -1,4 +1,5 @@
 from hashlib import file_digest
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -11,12 +12,17 @@ from .native import load_pymupdf
 
 DEFAULT_MINIMUM_SAVINGS = 10
 DEFAULT_CPU_PRIORITY = "low"
+LOW_CPU_NICENESS = 10
 
 
-def run_compression(source, mode, folder, plugin_path):
+def run_compression(source, mode, folder, plugin_path, *, cpu_priority):
     """Run in a Calibre worker process, independent of the library and GUI."""
     source = Path(source)
     try:
+        # Some Calibre launchers leave POSIX workers at the inherited priority.
+        if cpu_priority == "low" and os.name == "posix":
+            if os.getpriority(os.PRIO_PROCESS, 0) < LOW_CPU_NICENESS:
+                os.setpriority(os.PRIO_PROCESS, 0, LOW_CPU_NICENESS)
         if source.suffix.lower() == ".pdf":
             load_pymupdf(plugin_path)
         result = compress(source, mode, folder)
@@ -30,6 +36,7 @@ def compress_book(source, mode, folder, plugin_path, *, cpu_priority=DEFAULT_CPU
         result, error = fork_job(
             __name__, "run_compression",
             args=(str(source), mode, str(folder) if folder is not None else None, str(plugin_path)),
+            kwargs={"cpu_priority": cpu_priority},
             # Large books can take several minutes, especially at low priority.
             priority=cpu_priority, timeout=float("inf"), no_output=True,
         )["result"]
