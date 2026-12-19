@@ -27,6 +27,7 @@ jobs:
     env:
       QT_QPA_PLATFORM: offscreen
       PYTHONUTF8: '1'
+      CALIBRE_VERSION: '9.21.0'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -46,7 +47,11 @@ jobs:
           $msi = Join-Path $env:RUNNER_TEMP calibre.msi
           $install = Join-Path $env:RUNNER_TEMP calibre-install
           $log = Join-Path $env:RUNNER_TEMP calibre-msi.log
-          curl.exe --fail --silent --show-error --location --retry 3 https://download.calibre-ebook.com/9.13.0/calibre-64bit-9.13.0.msi --output $msi
+          $asset = "calibre-64bit-$env:CALIBRE_VERSION.msi"
+          curl.exe --fail --silent --show-error --location --connect-timeout 15 --max-time 300 "https://github.com/kovidgoyal/calibre/releases/download/v$env:CALIBRE_VERSION/$asset" --output $msi
+          if ($LASTEXITCODE -ne 0) {
+            curl.exe --fail --silent --show-error --location --retry 3 "https://download.calibre-ebook.com/$env:CALIBRE_VERSION/$asset" --output $msi
+          }
           if ($LASTEXITCODE -ne 0) { throw "Calibre download failed ($LASTEXITCODE)" }
           $options = '/a "{0}" TARGETDIR="{1}" /qn /norestart /log "{2}"' -f $msi, $install, $log
           $installer = Start-Process msiexec.exe -ArgumentList $options -Wait -PassThru
@@ -75,7 +80,11 @@ jobs:
           plugin_zip="${plugins[0]}"
           dmg="$RUNNER_TEMP/calibre.dmg"
           mount="$RUNNER_TEMP/calibre-mount"
-          curl --fail --silent --show-error --location --retry 3 https://download.calibre-ebook.com/9.13.0/calibre-9.13.0.dmg --output "$dmg"
+          asset="calibre-$CALIBRE_VERSION.dmg"
+          curl --fail --silent --show-error --location --connect-timeout 15 --max-time 300 \
+            "https://github.com/kovidgoyal/calibre/releases/download/v$CALIBRE_VERSION/$asset" --output "$dmg" ||
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://download.calibre-ebook.com/$CALIBRE_VERSION/$asset" --output "$dmg"
           mkdir "$mount"
           hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$dmg"
           trap 'hdiutil detach "$mount"' EXIT
