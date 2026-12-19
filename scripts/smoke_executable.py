@@ -2,6 +2,7 @@
 
 import json
 import os
+import plistlib
 import shutil
 import subprocess
 import sys
@@ -19,7 +20,8 @@ from PyQt6.QtCore import QSettings, Qt
 from PyQt6.QtWidgets import QApplication, QDialog, QPushButton
 from bookpress import AUTHOR, __version__
 from bookpress.about import InformationDialog
-from bookpress.gui import DefaultsDialog, Window
+from bookpress.desktop import APP_ICON, DESKTOP_ID
+from bookpress.gui import DefaultsDialog, Window, launch
 from test_azw3 import FIXTURE
 from test_compression import make_epub, make_pdf
 
@@ -31,6 +33,34 @@ def run_gui(window, app):
         app.processEvents()
         time.sleep(0.01)
     assert not window.busy, "GUI compression timed out"
+
+
+def check_packaged_icon(executable, folder):
+    from PyInstaller.building.icon import normalize_icon_type
+
+    if sys.platform == "win32":
+        from PyInstaller.utils.win32.icon import IconFile, RT_GROUP_ICON, RT_ICON
+        from PyInstaller.utils.win32.winresource import get_resources
+
+        expected = IconFile(normalize_icon_type(str(APP_ICON), ("ico",), "ico", str(folder)))
+        resources = get_resources(str(executable), [RT_ICON, RT_GROUP_ICON])
+        images = {data for variants in resources[RT_ICON].values() for data in variants.values()}
+        assert resources[RT_GROUP_ICON] and set(expected.images) <= images, "The EXE contains the wrong icon"
+    elif sys.platform == "darwin":
+        contents = executable.parent.parent
+        info = plistlib.loads((contents / "Info.plist").read_bytes())
+        embedded = contents / "Resources" / info["CFBundleIconFile"]
+        expected = Path(normalize_icon_type(str(APP_ICON), ("icns",), "icns", str(folder)))
+        assert embedded.read_bytes() == expected.read_bytes(), "The macOS bundle contains the wrong icon"
+    elif sys.platform == "linux":
+        data = folder / "데스크톱 데이터"
+        subprocess.run([str(executable), "--install-desktop"], timeout=120, check=True,
+                       env={**os.environ, "XDG_DATA_HOME": str(data)})
+        launcher = data / "applications" / f"{DESKTOP_ID}.desktop"
+        fields = launcher.read_text(encoding="utf-8")
+        assert "Name=Bookpress" in fields and f"Icon={DESKTOP_ID}" in fields, fields
+        icon = data / "icons" / "hicolor" / "512x512" / "apps" / f"{DESKTOP_ID}.png"
+        assert icon.read_bytes() == APP_ICON.read_bytes(), "The launcher contains the wrong icon"
 
 
 def check_information(window):
@@ -56,6 +86,8 @@ def check_information(window):
 def check_settings(path, target):
     def edit(dialog):
         dialog.mode.setCurrentIndex(dialog.mode.findData("light"))
+        assert dialog.minimum.value() == 10
+        dialog.minimum.setValue(23)
         dialog.folder.field.setText(str(target))
         return QDialog.DialogCode.Accepted
 
@@ -73,6 +105,7 @@ def check_settings(path, target):
     restored = Window(QSettings(str(path), QSettings.Format.IniFormat))
     try:
         assert restored.mode == "light" and restored.output_dir == target
+        assert restored.minimum_savings == 23 and "23%" in restored.status.text()
     finally:
         restored.close()
 
@@ -87,6 +120,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="bookpress-smoke-") as temporary:
         folder = Path(temporary) / "한글 경로 with spaces"
         folder.mkdir()
+        check_packaged_icon(executable, folder)
         pdf, epub, azw3 = folder / "여행 안내.pdf", folder / "전자책.epub", folder / "킨들 책.AZW3"
         make_pdf(pdf)
         make_epub(epub)
@@ -151,9 +185,26 @@ def main():
             window = Window(QSettings(str(folder / "default.ini"), QSettings.Format.IniFormat))
             window.add_files([str(path) for path in inputs])
             try:
+                with patch("bookpress.gui.Window", return_value=window), patch.object(app, "exec", return_value=0):
+                    launch()
+                assert not window.windowIcon().pixmap(32, 32).isNull(), "The window icon is missing"
                 check_information(window)
                 run_gui(window, app)
                 assert window.errors == 0 and window.saved == len(inputs), window.status.text()
+
+                window.clear_books()
+                window.preferences.setValue("compression/minimum_savings", 100)
+                window.apply_defaults()
+                window.add_files([str(epub)])
+                window.set_output_folder(str(folder / "절감률 결과"))
+                run_gui(window, app)
+                assert (window.saved, window.copied, window.errors) == (0, 1, 0), window.status.text()
+                row = window.table.topLevelItem(0)
+                copy = Path(row.data(0, Qt.ItemDataRole.UserRole))
+                assert copy.name == "전자책_원본유지-절감률기준이하.epub"
+                assert copy.read_bytes() == originals[epub]
+                assert "기준 100% 이하" in row.toolTip(3)
+                assert list(copy.parent.iterdir()) == [copy]
 
                 window.clear_books()
                 window.add_files([str(bad), str(azw3)])
@@ -187,7 +238,7 @@ def main():
                 window.close()
         for path, original in originals.items():
             assert path.read_bytes() == original, f"Original changed: {path}"
-    print("PASS: version and help menu, packaged PDF/EPUB/AZW3 compression, original copies, collisions, GUI workers")
+    print("PASS: version, app icons and help menu, packaged PDF/EPUB/AZW3 compression, original copies, collisions, GUI workers")
 
 
 if __name__ == "__main__":

@@ -6,10 +6,10 @@ import sys
 from pathlib import Path
 
 from PyQt6.QtCore import QPointF, QProcess, QProcessEnvironment, QRectF, QSettings, Qt, QThreadPool, QUrl, pyqtSignal
-from PyQt6.QtGui import QColor, QDesktopServices, QFont, QPainter, QPen, QPolygonF
+from PyQt6.QtGui import QColor, QDesktopServices, QFont, QIcon, QPainter, QPen, QPolygonF
 from PyQt6.QtWidgets import (
     QApplication, QButtonGroup, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QHeaderView,
-    QLabel, QMenu, QMessageBox, QPushButton, QStackedWidget, QTreeWidget,
+    QLabel, QMenu, QMessageBox, QPushButton, QSpinBox, QStackedWidget, QTreeWidget,
     QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -17,20 +17,22 @@ ROOT = Path(__file__).resolve().parent.parent
 if __package__ == "bookpress":
     from . import SUPPORTED_FORMATS, __version__
     from .about import add_information_actions
-    from .profiles import DEFAULT_EPUB_PNG_TO_JPEG, DEFAULT_MODE, PROFILES
-    from .runtime import WORKER_FAILED, original_copy_event, worker_command
+    from .desktop import APP_ICON, DESKTOP_ID
+    from .profiles import DEFAULT_EPUB_PNG_TO_JPEG, DEFAULT_MINIMUM_SAVINGS, DEFAULT_MODE, PROFILES
+    from .runtime import WORKER_FAILED, original_copy_event, original_retention_reason, worker_command
     from .settings import FolderPicker, mode_picker, png_to_jpeg_checkbox
 else:  # Calibre's bundled Qt is also usable without installing PyQt6.
     sys.path.insert(0, str(ROOT))
     from bookpress import SUPPORTED_FORMATS, __version__
     from bookpress.about import add_information_actions
-    from bookpress.profiles import DEFAULT_EPUB_PNG_TO_JPEG, DEFAULT_MODE, PROFILES
-    from bookpress.runtime import WORKER_FAILED, original_copy_event, worker_command
+    from bookpress.desktop import APP_ICON, DESKTOP_ID
+    from bookpress.profiles import DEFAULT_EPUB_PNG_TO_JPEG, DEFAULT_MINIMUM_SAVINGS, DEFAULT_MODE, PROFILES
+    from bookpress.runtime import WORKER_FAILED, original_copy_event, original_retention_reason, worker_command
     from bookpress.settings import FolderPicker, mode_picker, png_to_jpeg_checkbox
 
 BOOK_EXTENSIONS = tuple(f".{fmt.lower()}" for fmt in SUPPORTED_FORMATS)
 BOOK_FILTER = " ".join(f"*{name}" for ext in BOOK_EXTENSIONS for name in (ext, ext.upper()))
-DEFAULT_SAVE_HINT = "원본을 보존하고 용량이 줄어든 파일만 저장합니다."
+DEFAULT_SAVE_HINT = "기준을 넘는 압축본만 저장합니다."
 FOLDER_SAVE_HINT = "압축본과 원본 사본을 모읍니다. 압축되지 않은 파일은 이름에 사유를 붙입니다."
 TEAL = "#086857"
 INK = "#172e2c"
@@ -172,15 +174,21 @@ class ModeButton(QPushButton):
 
 
 class DefaultsDialog(QDialog):
-    def __init__(self, parent, mode, folder, epub_png_to_jpeg):
+    def __init__(self, parent, mode, folder, epub_png_to_jpeg, minimum_savings):
         super().__init__(parent)
         self.setWindowTitle("Bookpress 설정")
-        self.resize(580, 175)
+        self.resize(580, 205)
         form = QFormLayout(self)
         self.mode = mode_picker(mode)
+        self.minimum = QSpinBox()
+        self.minimum.setRange(0, 100)
+        self.minimum.setSuffix("%")
+        self.minimum.setValue(minimum_savings)
+        self.minimum.setToolTip("실제 절감률이 이 값을 초과할 때 압축본을 저장합니다.")
         self.epub_png_to_jpeg = png_to_jpeg_checkbox(epub_png_to_jpeg, self.mode)
         self.folder = FolderPicker(folder, "각 원본 파일과 같은 폴더", allow_clear=True)
         form.addRow("기본 압축 방식", self.mode)
+        form.addRow("최소 절감률", self.minimum)
         form.addRow("EPUB 이미지", self.epub_png_to_jpeg)
         form.addRow("기본 저장 위치", self.folder)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
@@ -311,7 +319,7 @@ class Window(QWidget):
         rule.setFixedHeight(1)
         layout.addWidget(rule)
         bottom = QHBoxLayout()
-        self.status = label(DEFAULT_SAVE_HINT)
+        self.status = label("")
         self.status.setWordWrap(True)
         bottom.addWidget(self.status, 1)
         self.open_folder = button("결과 폴더 열기", self.reveal)
@@ -335,16 +343,26 @@ class Window(QWidget):
     def saved_epub_png_to_jpeg(self):
         return self.preferences.value("compression/epub_png_to_jpeg", DEFAULT_EPUB_PNG_TO_JPEG, type=bool)
 
+    def saved_minimum_savings(self):
+        try:
+            value = self.preferences.value("compression/minimum_savings", DEFAULT_MINIMUM_SAVINGS, type=int)
+        except (TypeError, ValueError):
+            return DEFAULT_MINIMUM_SAVINGS
+        return value if 0 <= value <= 100 else DEFAULT_MINIMUM_SAVINGS
+
     def apply_defaults(self):
+        self.minimum_savings = self.saved_minimum_savings()
         self.modes[self.saved_mode()].setChecked(True)
         self.update_mode()
         self.set_output_folder(self.saved_folder())
 
     def edit_settings(self):
-        dialog = DefaultsDialog(self, self.saved_mode(), self.saved_folder(), self.saved_epub_png_to_jpeg())
+        dialog = DefaultsDialog(self, self.saved_mode(), self.saved_folder(),
+                                self.saved_epub_png_to_jpeg(), self.minimum_savings)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         self.preferences.setValue("compression/mode", dialog.mode.currentData())
+        self.preferences.setValue("compression/minimum_savings", dialog.minimum.value())
         self.preferences.setValue("compression/epub_png_to_jpeg", dialog.epub_png_to_jpeg.isChecked())
         self.preferences.setValue("compression/folder", dialog.folder.path())
         self.preferences.sync()
@@ -404,13 +422,17 @@ class Window(QWidget):
         self.table.clear()
         self.refresh()
 
+    def idle_hint(self):
+        hint = FOLDER_SAVE_HINT if self.output_dir else DEFAULT_SAVE_HINT
+        return f"최소 절감률 {self.minimum_savings}%  ·  {hint}"
+
     def refresh(self):
         self.count.setText(f"선택한 전자책  {len(self.books)}권")
         self.stack.setCurrentIndex(int(bool(self.books)))
         self.start.setEnabled(bool(self.books))
         self.start.setText("압축 시작")
         self.open_folder.hide()
-        self.status.setText(FOLDER_SAVE_HINT if self.output_dir else DEFAULT_SAVE_HINT)
+        self.status.setText(self.idle_hint())
         self.update_remove()
 
     def choose_folder(self):
@@ -427,7 +449,7 @@ class Window(QWidget):
                             if folder else "각 원본 파일과 같은 폴더")
         self.folder.setToolTip(folder)
         self.reset.setVisible(bool(folder))
-        self.status.setText(FOLDER_SAVE_HINT if folder else DEFAULT_SAVE_HINT)
+        self.status.setText(self.idle_hint())
 
     def open_result(self, row, column):
         path = row.data(0, Qt.ItemDataRole.UserRole)
@@ -491,7 +513,7 @@ class Window(QWidget):
         self.row.setText(3, "압축 중")
         self.result = {}
         program, args = worker_command()
-        args.extend(["--events", "--mode", self.mode])
+        args.extend(["--events", "--mode", self.mode, "--minimum-savings", str(self.minimum_savings)])
         if self.books[self.index].suffix.lower() == ".epub" and not self.saved_epub_png_to_jpeg():
             args.append("--no-epub-png-to-jpeg")
         if self.output_dir:
@@ -560,12 +582,10 @@ class Window(QWidget):
             self.row.setForeground(3, QColor(TEAL))
             self.saved += 1
             self.savings += result["before"] - result["after"]
-        elif path:
-            self.row.setText(3, "원본 유지 · 사본 저장")
-            self.row.setToolTip(3, "용량이 줄지 않아 원본 사본을 저장했습니다.\n" + path)
         else:
-            self.row.setText(3, "원본 유지")
-            self.row.setToolTip(3, "용량이 줄지 않아 사본을 저장하지 않았습니다.")
+            reason = original_retention_reason(result)
+            self.row.setText(3, "원본 유지 · 사본 저장" if path else "원본 유지")
+            self.row.setToolTip(3, f"{reason}\n원본 사본 저장 · {path}" if path else reason)
         self.index += 1
         self.run_next()
 
@@ -579,6 +599,10 @@ class Window(QWidget):
 
 def launch():
     app = QApplication.instance() or QApplication(sys.argv)
+    app.setApplicationName("Bookpress")
+    app.setWindowIcon(QIcon(str(APP_ICON)))
+    if sys.platform.startswith("linux"):
+        app.setDesktopFileName(DESKTOP_ID)
     app.setStyle("Fusion")
     font = QFont()
     font.setFamilies(["NanumSquare Neo", "Noto Sans CJK KR", "Malgun Gothic", "Apple SD Gothic Neo", "Sans Serif"])

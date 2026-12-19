@@ -19,6 +19,7 @@ class Result:
     path: Path | None
     before: int
     after: int
+    skipped_reduction: float | None = None
 
     @property
     def reduction(self) -> float:
@@ -83,11 +84,14 @@ def compress(
     output_dir: Path | None = None,
     progress: Callable[[int, int], None] | None = None,
     *,
+    minimum_savings: int = 0,
     epub_png_to_jpeg: bool = DEFAULT_EPUB_PNG_TO_JPEG,
 ) -> Result:
     source = Path(source).expanduser().absolute()
     if mode not in PROFILES:
         raise ValueError("압축 방식을 확인해 주세요.")
+    if type(minimum_savings) is not int or not 0 <= minimum_savings <= 100:
+        raise ValueError("최소 절감률은 0부터 100까지의 정수로 지정해 주세요.")
     extension = source.suffix.lower()
     if extension == ".pdf":
         from .pdf import compress_pdf
@@ -122,5 +126,8 @@ def compress(
             raise ValueError("압축 결과가 비어 있습니다.")
         if after >= original.st_size:
             return Result(None, original.st_size, original.st_size)
+        savings = 100 * (original.st_size - after)
+        if savings <= minimum_savings * original.st_size:
+            return Result(None, original.st_size, original.st_size, savings / original.st_size)
         target = _publish_numbered(temp, directory, source, mode)
         return Result(target, original.st_size, after)

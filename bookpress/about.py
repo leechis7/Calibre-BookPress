@@ -9,6 +9,10 @@ from . import AUTHOR, SUPPORTED_FORMATS, __version__
 
 PROJECT_URL = "https://github.com/leechis7/Calibre-BookPress"
 RELEASE_HISTORY = (
+    ("0.7.0", (
+        "독립 앱의 창과 운영체제 실행 아이콘에 Bookpress 로고를 적용했습니다.",
+        "독립 앱 설정에 최소 절감률을 추가했습니다. 기본값은 10%이며 기준 이하이면 원본을 유지합니다.",
+    )),
     ("0.6.1", (
         "EPUB에서 용량이 줄어드는 불투명 PNG를 JPEG로 변환하고 내부 이미지 링크를 갱신합니다. 기본으로 켜져 있습니다.",
         "EPUB과 PDF를 저장하기 전에 무결성을 검사합니다. PDF는 모든 페이지를 확인합니다.",

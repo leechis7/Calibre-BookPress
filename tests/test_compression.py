@@ -109,6 +109,28 @@ class CompressionTests(unittest.TestCase):
         self.assertLess(result.after, result.before)
         return result.path
 
+    def test_minimum_savings_filters_before_publishing(self):
+        source = self.folder / "기준 비교.epub"
+        original = b"x" * 1000
+        source.write_bytes(original)
+        output = self.folder / "결과"
+        for size in (901, 900, 899):
+            with self.subTest(size=size):
+                def candidate(source, destination, mode, progress, *, png_to_jpeg):
+                    destination.write_bytes(b"y" * size)
+
+                with patch("bookpress.epub.compress_epub", side_effect=candidate):
+                    result = compress(source, output_dir=output, minimum_savings=10)
+                if size >= 900:
+                    self.assertIsNone(result.path)
+                    self.assertEqual(result.after, result.before)
+                    self.assertAlmostEqual(result.skipped_reduction, (1000 - size) / 10)
+                    self.assertEqual(list(output.iterdir()), [])
+                else:
+                    self.assertEqual(result.path.stat().st_size, size)
+                    self.assertIsNone(result.skipped_reduction)
+                self.assertEqual(source.read_bytes(), original)
+
     def test_pdf_modes(self):
         source = self.folder / "여행 안내.PDF"
         make_pdf(source)

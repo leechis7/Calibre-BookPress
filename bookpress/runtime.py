@@ -8,6 +8,7 @@ from .core import copy_original
 
 
 UNCHANGED = "원본유지-용량감소없음"
+BELOW_MINIMUM = "원본유지-절감률기준이하"
 WORKER_FAILED = "압축실패-엔진오류"
 
 
@@ -28,6 +29,12 @@ def failure_suffix(error: Exception) -> str:
         if token in message:
             return f"압축실패-{reason}"
     return "압축실패-처리오류"
+
+
+def original_retention_reason(event: dict) -> str:
+    if "skipped_reduction" in event:
+        return f"절감률 {event['skipped_reduction']:.2f}% (기준 {event['minimum_savings']}% 이하)"
+    return "용량 변화 없음"
 
 
 def original_copy_event(source: Path, directory: Path | None, reason: str) -> dict[str, str]:

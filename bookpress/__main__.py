@@ -32,17 +32,37 @@ def main():
     parser.add_argument("-m", "--mode", choices=PROFILES, default=DEFAULT_MODE,
                         help="압축 방식 (기본값 recommended)")
     parser.add_argument("-o", "--output-dir", type=Path, help="압축본과 원본 사본을 모을 폴더")
+    parser.add_argument("--minimum-savings", type=int, default=0, metavar="PERCENT",
+                        help="이 절감률 이하에서는 원본 유지 (0~100, 기본값 0)")
     parser.add_argument("--epub-png-to-jpeg", action=argparse.BooleanOptionalAction,
                         default=DEFAULT_EPUB_PNG_TO_JPEG, help="EPUB의 불투명 PNG를 JPEG로 변환 (기본값 켜짐)")
+    if sys.platform.startswith("linux"):
+        parser.add_argument("--install-desktop", action="store_true",
+                            help="독립 앱을 프로그램 메뉴에 등록")
     parser.add_argument("--events", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if not 0 <= args.minimum_savings <= 100:
+        parser.error("최소 절감률은 0부터 100까지 지정해 주세요.")
+    if getattr(args, "install_desktop", False):
+        if not getattr(sys, "frozen", False):
+            parser.error("Linux용 Bookpress 실행 파일에서만 프로그램 메뉴에 등록할 수 있습니다.")
+        if args.files:
+            parser.error("프로그램 메뉴에 등록할 때는 전자책 파일을 함께 지정할 수 없습니다.")
+        from .desktop import install_linux_launcher
+
+        try:
+            launcher = install_linux_launcher(Path(sys.executable))
+        except OSError as exc:
+            parser.exit(1, f"Bookpress를 프로그램 메뉴에 등록할 수 없습니다. {exc}\n")
+        print(f"프로그램 메뉴에 Bookpress를 등록했습니다 · {launcher}")
+        return 0
     if not args.files:
         if len(sys.argv) > 1:
             parser.error(f"압축할 {formats} 파일을 지정하세요.")
         return desktop()
 
     from .core import compress
-    from .runtime import UNCHANGED, failure_suffix, original_copy_event
+    from .runtime import BELOW_MINIMUM, UNCHANGED, failure_suffix, original_copy_event, original_retention_reason
 
     def emit(**event):
         print(json.dumps(event), flush=True)
@@ -54,7 +74,7 @@ def main():
     for source in args.files:
         try:
             result = compress(source, args.mode, args.output_dir, progress if args.events else None,
-                              epub_png_to_jpeg=args.epub_png_to_jpeg)
+                              minimum_savings=args.minimum_savings, epub_png_to_jpeg=args.epub_png_to_jpeg)
         except Exception as exc:
             event = {"error": str(exc) or type(exc).__name__}
             event.update(original_copy_event(source, args.output_dir, failure_suffix(exc)))
@@ -62,7 +82,11 @@ def main():
             event = dict(path=str(result.path) if result.path else None, before=result.before,
                          after=result.after, reduction=result.reduction)
             if result.path is None:
-                event.update(original_copy_event(source, args.output_dir, UNCHANGED))
+                reason = UNCHANGED
+                if result.skipped_reduction is not None:
+                    reason = BELOW_MINIMUM
+                    event.update(skipped_reduction=result.skipped_reduction, minimum_savings=args.minimum_savings)
+                event.update(original_copy_event(source, args.output_dir, reason))
         failed |= "error" in event or "copy_error" in event
         if args.events:
             emit(**event)
@@ -72,8 +96,8 @@ def main():
         elif event["path"]:
             print(f"{source.name} · {event['before']:,} → {event['after']:,} B "
                   f"({event['reduction']:.1f}% 절감) · {event['path']}")
-        elif "original_copy" not in event and "copy_error" not in event:
-            print(f"{source.name} · 용량이 줄지 않아 원본만 유지했습니다.")
+        else:
+            print(f"{source.name} · 원본 유지 · {original_retention_reason(event)}")
         if "original_copy" in event:
             print(f"{source.name} · 원본 사본 저장 · {event['original_copy']}")
         if "copy_error" in event:
