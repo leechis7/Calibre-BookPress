@@ -9,7 +9,7 @@ from . import AUTHOR, SUPPORTED_FORMATS, __version__
 
 PROJECT_URL = "https://github.com/leechis7/Calibre-BookPress"
 RELEASE_HISTORY = (
-    ("0.7.0", (
+    ("0.7.1", (
         "독립 앱의 창과 운영체제 실행 아이콘에 Bookpress 로고를 적용했습니다.",
         "독립 앱 설정에 최소 절감률을 추가했습니다. 기본값은 10%이며 기준 이하이면 원본을 유지합니다.",
     )),

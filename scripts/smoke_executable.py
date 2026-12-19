@@ -9,6 +9,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from unicodedata import normalize
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -201,10 +202,11 @@ def main():
                 assert (window.saved, window.copied, window.errors) == (0, 1, 0), window.status.text()
                 row = window.table.topLevelItem(0)
                 copy = Path(row.data(0, Qt.ItemDataRole.UserRole))
-                assert copy.name == "전자책_원본유지-절감률기준이하.epub"
+                assert normalize("NFC", copy.name) == "전자책_원본유지-절감률기준이하.epub", (copy, row.toolTip(3))
                 assert copy.read_bytes() == originals[epub]
                 assert "기준 100% 이하" in row.toolTip(3)
-                assert list(copy.parent.iterdir()) == [copy]
+                only_copy, = copy.parent.iterdir()
+                assert only_copy.samefile(copy), (only_copy, copy)
 
                 window.clear_books()
                 window.add_files([str(bad), str(azw3)])
