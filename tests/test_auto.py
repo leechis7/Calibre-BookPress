@@ -167,7 +167,8 @@ class AutomaticCompression(unittest.TestCase):
         run = subprocess.run([sys.executable, "-m", "bookpress", "--events", str(self.path),
                               str(broken), "file.mobi"], text=True, capture_output=True)
         self.assertEqual(run.returncode, 1, run.stderr)
-        events = [json.loads(line) for line in run.stdout.splitlines() if '"code"' in line]
+        messages = [json.loads(line) for line in run.stdout.splitlines()]
+        events = [event for event in messages if "code" in event]
         self.assertEqual([e["code"] for e in events], ["saved", "damaged", "unsupported_format"])
         self.assertEqual(events[0]["requested_mode"], "auto")
         self.assertEqual(events[0]["selected_mode"], "ebook")

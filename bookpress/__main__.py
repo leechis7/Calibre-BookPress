@@ -70,6 +70,11 @@ def main():
             parser.error(f"압축할 {formats} 파일을 지정하세요.")
         return desktop()
 
+    if args.events:
+        # MuPDF prints some recoverable diagnostics to stdout by default.
+        # Set the destination before importing it, also in spawned workers.
+        os.environ["PYMUPDF_MESSAGE"] = "fd:2"
+
     from .core import compress
     from .diagnostics import error_event, mode_label
     from .runtime import (BELOW_MINIMUM, UNCHANGED, failure_suffix, original_copy_event,
