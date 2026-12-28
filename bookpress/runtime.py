@@ -7,7 +7,7 @@ from pathlib import Path
 from time import monotonic
 
 from .core import copy_original
-from .profiles import EBOOK_TIMEOUT
+from .profiles import DEFAULT_RASTERIZE_VECTORS, EBOOK_TIMEOUT
 
 
 UNCHANGED = "원본유지-용량감소없음"
@@ -62,24 +62,25 @@ def worker_command():
     return python, ["-m", "bookpress"]
 
 
-def _ebook_job(source, destination, channel, remove_print_profile):
+def _ebook_job(source, destination, channel, options):
     with channel:
         try:
             from .ebook_pdf import compress_ebook_pdf
 
             note = compress_ebook_pdf(source, destination, lambda done, total: channel.send((done, total)),
-                                      remove_print_profile=remove_print_profile)
+                                      **options)
         except Exception as exc:
             channel.send(str(exc) or type(exc).__name__)
         else:
             channel.send({"note": note})
 
 
-def run_ebook_worker(source, destination, progress, *, remove_print_profile):
+def run_ebook_worker(source, destination, progress, *, remove_print_profile, rasterize_vectors=DEFAULT_RASTERIZE_VECTORS):
     # Only the parent can publish a verified candidate. Native crashes leave it private.
     context = multiprocessing.get_context("spawn")
     receiver, sender = context.Pipe(duplex=False)
-    worker = context.Process(target=_ebook_job, args=(source, destination, sender, remove_print_profile))
+    options = dict(remove_print_profile=remove_print_profile, rasterize_vectors=rasterize_vectors)
+    worker = context.Process(target=_ebook_job, args=(source, destination, sender, options))
     deadline = monotonic() + EBOOK_TIMEOUT
     with receiver, sender:
         worker.start()

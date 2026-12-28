@@ -11,7 +11,10 @@ from stat import S_ISREG
 from tempfile import TemporaryDirectory
 
 from . import SUPPORTED_FORMATS
-from .profiles import DEFAULT_EPUB_PNG_TO_JPEG, DEFAULT_REMOVE_PRINT_PROFILE, DEFAULT_MODE, PROFILES, mode_for_format
+from .profiles import (
+    DEFAULT_EPUB_PNG_TO_JPEG, DEFAULT_RASTERIZE_VECTORS, DEFAULT_REMOVE_PRINT_PROFILE,
+    DEFAULT_MODE, PROFILES, mode_for_format,
+)
 
 
 @dataclass(frozen=True)
@@ -88,6 +91,7 @@ def compress(
     minimum_savings: int = 0,
     epub_png_to_jpeg: bool = DEFAULT_EPUB_PNG_TO_JPEG,
     remove_print_profile: bool = DEFAULT_REMOVE_PRINT_PROFILE,
+    rasterize_vectors: bool = DEFAULT_RASTERIZE_VECTORS,
     ebook_worker: Callable | None = None,
 ) -> Result:
     source = Path(source).expanduser().absolute()
@@ -103,7 +107,7 @@ def compress(
             from .ebook_pdf import compress_ebook_pdf
 
             ebook_worker = compress_ebook_pdf
-        engine = partial(ebook_worker, remove_print_profile=remove_print_profile)
+        engine = partial(ebook_worker, remove_print_profile=remove_print_profile, rasterize_vectors=rasterize_vectors)
     elif extension == ".pdf":
         from .pdf import compress_pdf
 

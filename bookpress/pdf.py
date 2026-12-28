@@ -32,6 +32,14 @@ class InvalidPDFResult(ValueError):
     """A compressed PDF did not preserve a checked property of the source."""
 
 
+class RenderFailures(InvalidPDFResult):
+    """Recoverable only when all non-visual checks have succeeded."""
+
+    def __init__(self, pages):
+        self.pages = pages
+        super().__init__(f"PDF {pages[0] + 1}쪽 등 {len(pages)}쪽의 렌더링이 달라졌습니다.")
+
+
 def _check_source(doc: pymupdf.Document) -> None:
     if not doc.is_pdf:
         raise ValueError("PDF 형식이 아닌 파일입니다.")
@@ -156,21 +164,48 @@ def _same_render(before, after, lossy, *, high_resolution=False, cover=False):
     return luminance.resize(grid, Image.Resampling.BOX).getextrema()[1] <= _MAX_TILE_DIFFERENCE
 
 
-def _verify_page(before, after, lossy, *, cover=False):
+def _text_runs(page):
+    # The drawing sequence numbers change when many paths become one image.
+    return [{k: v for k, v in run.items() if k != "seqno"} for run in page.get_texttrace()]
+
+
+def _verify_page(before, after, lossy, *, cover=False, ebook=False, rasterized=0):
     if before.rotation != after.rotation or any(getattr(before, box) != getattr(after, box) for box in _PAGE_BOXES):
         raise InvalidPDFResult("PDF 페이지 크기 또는 방향이 달라졌습니다.")
-    if before.get_texttrace() != after.get_texttrace() or before.get_drawings(extended=True) != after.get_drawings(extended=True):
+    if rasterized:
+        if _text_runs(before) != _text_runs(after) or before.get_text("words") != after.get_text("words"):
+            raise InvalidPDFResult("그림 변환 후 PDF 본문 또는 텍스트 위치가 달라졌습니다.")
+    elif ebook:
+        # All referenced streams are separately verified. Exact program bytes
+        # avoid materializing millions of vector segments as Python objects.
+        if before.read_contents() != after.read_contents() or before.get_texttrace() != after.get_texttrace():
+            raise InvalidPDFResult("PDF 본문 또는 그리기 명령이 달라졌습니다.")
+    elif before.get_texttrace() != after.get_texttrace() or before.get_drawings(extended=True) != after.get_drawings(extended=True):
         raise InvalidPDFResult("PDF 본문 텍스트 또는 벡터 그림이 달라졌습니다.")
     if not lossy and before.read_contents() != after.read_contents():
         raise InvalidPDFResult("무손실 압축 후 PDF 페이지 내용이 달라졌습니다.")
     if ([_stable_link(link) for link in before.get_links()] != [_stable_link(link) for link in after.get_links()]
             or _annotation_content(before) != _annotation_content(after)):
         raise InvalidPDFResult("PDF 페이지의 링크 또는 주석이 달라졌습니다.")
-    if _page_images(before, lossy) != _page_images(after, lossy) or not _same_render(before, after, lossy, cover=cover):
-        raise InvalidPDFResult("PDF 페이지의 이미지 배치 또는 렌더링을 확인할 수 없습니다.")
+    original = _page_images(before, lossy)
+    saved = _page_images(after, lossy)
+    if rasterized:
+        # The new image operators may only interleave existing placements.
+        remaining = iter(saved)
+        if len(saved) != len(original) + rasterized or any(item not in remaining for item in original):
+            raise InvalidPDFResult("그림 변환 후 PDF 이미지 배치가 달라졌습니다.")
+    elif original != saved:
+        raise InvalidPDFResult("PDF 이미지 배치가 달라졌습니다.")
+    if not ebook and not _same_render(before, after, lossy, cover=cover):
+        raise InvalidPDFResult("PDF 페이지의 렌더링을 확인할 수 없습니다.")
 
 
-def _verify_result(source, destination, lossy, page_verified, *, ebook_check=None):
+def _ebook_render(before, after, cover):
+    return (_same_render(before, after, True, cover=cover)
+            and _same_render(before, after, True, high_resolution=True, cover=cover))
+
+
+def _verify_result(source, destination, lossy, page_verified, *, ebook_check=None, vectors=None):
     with pymupdf.open(destination) as result:
         if not result.is_pdf or result.page_count != source.page_count or result.is_repaired:
             raise InvalidPDFResult("압축한 PDF의 구조 또는 페이지 수를 확인할 수 없습니다.")
@@ -178,17 +213,22 @@ def _verify_result(source, destination, lossy, page_verified, *, ebook_check=Non
             raise InvalidPDFResult("압축한 PDF의 목차, 페이지 번호 또는 메타데이터가 달라졌습니다.")
         if ebook_check is not None:
             ebook_check(source, result)
+        failures = []
         for index in range(source.page_count):
             before, after = source[index], result[index]
             cover = ebook_check is not None and _looks_like_cover(before)
-            _verify_page(before, after, lossy, cover=cover)
+            rasterized = vectors[index][2] if vectors and index in vectors else 0
+            _verify_page(before, after, lossy, cover=cover, ebook=ebook_check is not None, rasterized=rasterized)
             if ebook_check is not None:
-                if (before.xref != after.xref or before.get_text() != after.get_text()
-                        or not _same_render(before, after, True, high_resolution=True, cover=cover)):
-                    raise InvalidPDFResult(f"PDF {index + 1}쪽의 순서, 본문 또는 고해상도 렌더링이 달라졌습니다.")
+                if before.xref != after.xref or before.get_text() != after.get_text():
+                    raise InvalidPDFResult(f"PDF {index + 1}쪽의 순서 또는 본문이 달라졌습니다.")
+                if not _ebook_render(before, after, cover):
+                    failures.append(index)
             page_verified(index + 1)
         if result.is_repaired:
             raise InvalidPDFResult("압축한 PDF를 읽는 중 구조 복구가 필요했습니다.")
+        if failures:
+            raise RenderFailures(failures)
 
 
 def _save_candidate(source, destination, profile):

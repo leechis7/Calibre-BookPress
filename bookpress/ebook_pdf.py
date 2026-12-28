@@ -1,22 +1,20 @@
-"""Reading PDFs: change only simple image streams, preserving PDF object numbers."""
+"""Reading PDFs: verify image and drawing changes against the original."""
 
 import re
+from dataclasses import dataclass, field
 from functools import partial
 from hashlib import sha256
-from io import BytesIO
-from math import ceil, hypot
+from math import hypot
+from time import monotonic
 
 import pymupdf
-from PIL import Image, ImageCms
 
-from . import pdf
-from .profiles import DEFAULT_REMOVE_PRINT_PROFILE, PROFILES
+from . import pdf, pdf_images, pdf_vectors
+from .profiles import DEFAULT_RASTERIZE_VECTORS, DEFAULT_REMOVE_PRINT_PROFILE, PROFILES
 
 
 _UNSUPPORTED = tuple(key for key in pdf._UNVERIFIED_CATALOG_KEYS
-                     if key not in ("AcroForm", "OpenAction", "OCProperties"))
-_COLOR_MODES = {"/DeviceRGB": "RGB", "/DeviceGray": "L", "/DeviceCMYK": "CMYK"}
-_INVERT = bytes(range(255, -1, -1))
+                     if key not in ("AcroForm", "OpenAction", "OCProperties", "StructTreeRoot"))
 
 
 def _check_features(doc):
@@ -26,6 +24,10 @@ def _check_features(doc):
     def key(name):
         return doc.xref_get_key(catalog, name)
 
+    if key("StructTreeRoot")[0] != "null":
+        if (key("StructTreeRoot")[0] != "xref" or key("StructTreeRoot/Type")[1] != "/StructTreeRoot"
+                or key("StructTreeRoot/ParentTree")[0] not in ("dict", "xref")):
+            raise ValueError("PDF 태그와 본문 연결을 검증할 수 없어 원본을 유지합니다.")
     if key("AcroForm")[0] != "null":
         kind, fields = key("AcroForm/Fields")
         if (kind != "array" or fields.replace(" ", "") != "[]"
@@ -85,79 +87,58 @@ def _removable_profile(doc):
     return refs
 
 
-def _color_transform(doc):
-    refs = _print_profile(doc)
-    if not refs:
-        return None
-    profile = ImageCms.ImageCmsProfile(BytesIO(doc.xref_stream(refs[1])))
-    return ImageCms.buildTransformFromOpenProfiles(
-        profile, ImageCms.createProfile("sRGB"), "CMYK", "RGB",
-        renderingIntent=ImageCms.Intent.RELATIVE_COLORIMETRIC,
-        flags=ImageCms.Flags.BLACKPOINTCOMPENSATION if hasattr(ImageCms, "Flags")
-        else ImageCms.FLAGS["BLACKPOINTCOMPENSATION"],
-    )
+@dataclass
+class Changes:
+    objects: dict = field(default_factory=dict)
+    images: dict = field(default_factory=dict)
+    vectors: dict = field(default_factory=dict)
+    converted: int = 0
+    repacked: int = 0
+    reused: int = 0
+
+    def record(self, doc, *refs):
+        for ref in refs:
+            self.objects[ref] = _fingerprint(doc, ref)
+
+    def summary(self):
+        return [f"{label} {n}개" for label, n in (
+            ("CMYK → RGB", self.converted),
+            ("마스크 동시 축소", sum(bool(mask) for mask in self.images.values())),
+            ("그리기 스트림 재압축", self.repacked),
+            ("그리기 스트림 재사용", self.reused),
+            ("벡터 그림 변환", sum(entry[2] for entry in self.vectors.values())),
+        ) if n]
 
 
-def _encode(doc, xref, scale, quality, transform):
-    def value(key):
-        return doc.xref_get_key(xref, key)[1]
-
-    kind, color = doc.xref_get_key(xref, "ColorSpace")
-    mode = _COLOR_MODES.get(color)
-    if kind == "xref":
-        color = doc.xref_object(int(color.split()[0]))
-    icc = re.fullmatch(r"\[\s*/ICCBased\s*(\d+) \d+ R\s*\]", color)
-    if icc:
-        # Retain the original ICCBased reference and encode samples in its native space.
-        mode = {"1": "L", "3": "RGB"}.get(doc.xref_get_key(int(icc[1]), "N")[1])
-    if (not mode or value("BitsPerComponent") != "8"
-            or value("Filter") not in ("null", "/FlateDecode", "/DCTDecode")
-            or value("DecodeParms") not in ("null", "<<>>")
-            or any(value(key) != "null" for key in ("Decode", "Mask", "ImageMask",
-                                                    "SMaskInData", "Alternates", "F"))):
-        return None
-    # A separate soft mask stays byte-identical and at its original resolution.
-    if value("SMask") != "null":
-        scale = 1
-    if scale <= 0:
-        return None
-    pixmap = pymupdf.Pixmap(doc, xref)
-    if pixmap.alpha or pixmap.n != len(mode):
-        return None
-    samples = pixmap.samples
-    convert = (mode == "CMYK" and transform is not None and value("Intent") == "/RelativeColorimetric"
-               and value("SMask/Matte") == "null")
-    if mode == "CMYK" and not convert:
-        # Pillow writes inverted Adobe CMYK. PDF DeviceCMYK without /Decode uses ink amounts.
-        samples = samples.translate(_INVERT)
-    image = Image.frombytes(mode, (pixmap.width, pixmap.height), samples)
-    if convert:
-        image = ImageCms.applyTransform(image, transform)
-    if scale < 1:
-        image = image.resize(tuple(ceil(side * scale) for side in image.size), Image.Resampling.LANCZOS)
-    data = BytesIO()
-    image.save(data, "JPEG", quality=quality, optimize=True, subsampling=2 if scale < 1 else 0)
-    if data.tell() >= len(doc.xref_stream_raw(xref)):
-        return None
-    return image.size, data.getvalue(), convert
+def _fingerprint(doc, ref):
+    data = doc.xref_stream_raw(ref)
+    return _dictionary(doc, ref), None if data is None else sha256(data).digest()
 
 
 def _rewrite(doc, scales, profile):
-    changed = {}
-    transform = _color_transform(doc)
+    changed = Changes()
+    output = _print_profile(doc)
+    cache = {}
+    counts, masks = pdf_vectors.references(doc)
     for xref, scale in scales.items():
-        candidate = _encode(doc, xref, scale, profile.quality, transform)
+        if xref in masks:
+            # A mask that is also drawn separately must never be JPEG encoded.
+            continue
+        candidate = pdf_images.encode(doc, xref, scale, profile.quality, output and output[1], cache, counts)
         if candidate is None:
             continue
-        (width, height), data, convert = candidate
-        doc.update_stream(xref, data, compress=False)
-        doc.xref_set_key(xref, "Filter", "/DCTDecode")
-        if convert:
-            doc.xref_set_key(xref, "ColorSpace", "/DeviceRGB")
-        doc.xref_set_key(xref, "Width", str(width))
-        doc.xref_set_key(xref, "Height", str(height))
-        changed[xref] = (_dictionary(doc, xref), sha256(data).digest())
-    return changed
+        (width, height), data, convert, mask = candidate
+        changed.images[xref] = mask[0] if mask else None
+        for ref, stream in [(xref, data)] + ([mask] if mask else []):
+            doc.update_stream(ref, stream, compress=False)
+            doc.xref_set_key(ref, "Filter", "/DCTDecode" if ref == xref else "/FlateDecode")
+            doc.xref_set_key(ref, "Width", str(width))
+            doc.xref_set_key(ref, "Height", str(height))
+            if ref == xref and convert:
+                doc.xref_set_key(ref, "ColorSpace", "/DeviceRGB")
+                changed.converted += 1
+            changed.record(doc, ref)
+    return changed, counts
 
 
 def _dictionary(doc, xref):
@@ -169,7 +150,7 @@ def _same_object(source, result, xref, changed):
     # Keeping xrefs stable also lets us check indirect actions, layer state, empty forms,
     # alternate views and hidden content that a page render alone cannot cover.
     if xref in changed:
-        return (_dictionary(result, xref), sha256(result.xref_stream_raw(xref)).digest()) == changed[xref]
+        return _fingerprint(result, xref) == changed[xref]
     old, new = source.xref_object(xref), result.xref_object(xref)
     same = old == new
     if not same and old.startswith("<<") and new.startswith("<<"):
@@ -201,6 +182,15 @@ def _verify_objects(source, result, *, changed, removed=None):
             or source.get_ocgs() != result.get_ocgs() or source.get_layers() != result.get_layers()
             or source.get_layer() != result.get_layer()):
         raise pdf.InvalidPDFResult("PDF 문서 정보 또는 레이어 설정이 달라졌습니다.")
+    for index, (ref, _, _) in changed.vectors.items():
+        old = source[index].read_contents()
+        new = result[index].read_contents()
+        if (source.xref_get_key(ref, "StructParents") != result.xref_get_key(ref, "StructParents")
+                or re.findall(rb"/MCID\s*\d+", old) != re.findall(rb"/MCID\s*\d+", new)):
+            raise pdf.InvalidPDFResult("그림 변환 중 PDF 태그 연결이 달라졌습니다.")
+    for xref in changed.objects:
+        if xref >= source.xref_length() and _fingerprint(result, xref) != changed.objects[xref]:
+            raise pdf.InvalidPDFResult("추가한 그림 또는 투명도 마스크가 달라졌습니다.")
     for xref in range(1, source.xref_length()):
         if removed and xref == source.pdf_catalog():
             expected = _dictionary(source, xref)
@@ -214,14 +204,15 @@ def _verify_objects(source, result, *, changed, removed=None):
             if result.xref_object(xref) != "null":
                 raise pdf.InvalidPDFResult("다른 PDF 객체가 인쇄용 프로필을 사용합니다.")
             continue
-        if not _same_object(source, result, xref, changed):
+        if not _same_object(source, result, xref, changed.objects):
             raise pdf.InvalidPDFResult(f"PDF 객체 {xref}의 내용 또는 연결이 달라졌습니다.")
 
 
-def _save_candidate(source, destination, scales, profile, removed):
+def _save_candidate(source, destination, scales, profile, removed, rasterize, excluded):
     with pymupdf.open(source) as doc:
         # The input profile is still needed to interpret CMYK samples during conversion.
-        changed = _rewrite(doc, scales, profile)
+        changed, counts = _rewrite(doc, scales, profile)
+        pdf_vectors.optimize(doc, counts, changed, rasterize, excluded)
         if removed:
             doc.xref_set_key(doc.pdf_catalog(), "OutputIntents", "null")
         options = {"raise_on_repair": True} if pymupdf.pymupdf_version_tuple >= (1, 27) else {}
@@ -230,7 +221,59 @@ def _save_candidate(source, destination, scales, profile, removed):
     return changed
 
 
-def compress_ebook_pdf(source, destination, progress, *, remove_print_profile=DEFAULT_REMOVE_PRINT_PROFILE):
+def _restore(doc, original, ref):
+    if original.xref_is_stream(ref):
+        doc.update_stream(ref, original.xref_stream_raw(ref), compress=False)
+    doc.update_object(ref, original.xref_object(ref))
+
+
+def _isolate(original, path, changes, failures):
+    # Test the failing pages with original objects in a private copy. Each
+    # probe reopens the candidate so MuPDF cannot reuse a cached image.
+    deadline = monotonic() + 120
+    probes = 0
+    rejected = set()
+
+    def passes(index, omit):
+        nonlocal probes
+        probes += 1
+        if probes > 96 or monotonic() > deadline:
+            raise failures
+        with pymupdf.open(path) as trial:
+            for ref in omit:
+                if ref < 0:
+                    page, stream, _ = changes.vectors[-ref - 1]
+                    _restore(trial, original, page)
+                    _restore(trial, original, stream)
+                else:
+                    _restore(trial, original, ref)
+                    if changes.images[ref]:
+                        _restore(trial, original, changes.images[ref])
+            before = original[index]
+            return pdf._ebook_render(before, trial[index], pdf._looks_like_cover(before))
+
+    for index in failures.pages:
+        refs = {xref for xref, *_ in original[index].get_images(full=True) if xref in changes.images}
+        if index in changes.vectors:
+            refs.add(-index - 1)
+        if not refs:
+            raise failures
+        # First prove the page passes with only these edits reversed, then
+        # keep every edit that can be safely reapplied. Shared refs stay out.
+        if refs <= rejected or (refs & rejected and passes(index, refs & rejected)):
+            continue
+        if not passes(index, refs):
+            raise failures
+        omit = refs.copy()
+        for ref in sorted(refs - rejected):
+            if len(omit) > 1 and passes(index, omit - {ref}):
+                omit.remove(ref)
+        rejected.update(omit)
+    return {x for x in rejected if x > 0}, {-x - 1 for x in rejected if x < 0}
+
+
+def compress_ebook_pdf(source, destination, progress, *, remove_print_profile=DEFAULT_REMOVE_PRINT_PROFILE,
+                       rasterize_vectors=DEFAULT_RASTERIZE_VECTORS):
     profile = PROFILES["ebook"]
     try:
         original = pymupdf.open(source)
@@ -254,16 +297,29 @@ def compress_ebook_pdf(source, destination, progress, *, remove_print_profile=DE
             offset = max(offset, count + 1 + n)
             progress(offset, total)
 
-        for refs in ((removed, None) if removed else (None,)):
-            changed = _save_candidate(source, destination, scales, profile, refs)
+        excluded = set()
+        skipped = set()
+        refs = removed
+        while True:
+            selected = {x: scale for x, scale in scales.items() if x not in skipped}
+            changed = _save_candidate(source, destination, selected, profile, refs, rasterize_vectors, excluded)
             progress(offset, total)
             try:
-                pdf._verify_result(original, destination, True, verified,
+                pdf._verify_result(original, destination, True, verified, vectors=changed.vectors,
                                    ebook_check=partial(_verify_objects, changed=changed, removed=refs))
-            except pdf.InvalidPDFResult:
-                if not refs:
+            except pdf.InvalidPDFResult as exc:
+                if refs:
+                    refs = None
+                    note = "색상 프로필 유지 (제거본 검증 미통과)"
+                    continue
+                if not isinstance(exc, pdf.RenderFailures) or skipped or excluded:
                     raise
-                note = "인쇄용 색상 프로필 유지 (제거본 검증 미통과)"
+                skipped, excluded = _isolate(original, destination, changed, exc)
+                if not skipped and not excluded:
+                    raise
                 continue
+            notes = ["인쇄용 색상 프로필 제거" if refs else note, *changed.summary()]
+            if skipped or excluded:
+                notes.append(f"검증 후 원본 유지 · 이미지 {len(skipped)}개, 벡터 {len(excluded)}쪽")
             progress(total, total)
-            return "인쇄용 색상 프로필 제거" if refs else note
+            return " · ".join(filter(None, notes)) or None

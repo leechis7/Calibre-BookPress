@@ -159,7 +159,7 @@ class EbookPDFTests(unittest.TestCase):
 
         with patch.object(ebook_pdf, "_rewrite", damaged), self.assertRaises(pdf.InvalidPDFResult):
             compress(self.source, "ebook")
-        with patch.object(pdf, "_same_render", side_effect=[True, False]), self.assertRaises(pdf.InvalidPDFResult):
+        with patch.object(pdf, "_same_render", side_effect=lambda *a, **kw: not kw.get("high_resolution")), self.assertRaises(pdf.InvalidPDFResult):
             compress(self.source, "ebook")
         self.assertEqual(self.source.read_bytes(), original)
         self.assertEqual(list(self.folder.iterdir()), [self.source])
