@@ -200,5 +200,5 @@ class AutomaticCompression(unittest.TestCase):
             db.executescript("UPDATE queue SET state='saved' WHERE book=3;")
         before = queue.read_bytes()
         self.assertEqual(list(failed_items(queue, library)),
-                         [(1, "PDF", library / "original.pdf"), (2, "PDF", None)])
+                         [(1, "PDF", library.resolve() / "original.pdf"), (2, "PDF", None)])
         self.assertEqual(queue.read_bytes(), before)
