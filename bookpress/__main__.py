@@ -6,7 +6,10 @@ import sys
 from pathlib import Path
 
 from . import SUPPORTED_FORMATS, __version__
-from .profiles import DEFAULT_EPUB_PNG_TO_JPEG, DEFAULT_REMOVE_PRINT_PROFILE, DEFAULT_MODE, PROFILES
+from .profiles import (
+    DEFAULT_EPUB_PNG_TO_JPEG, DEFAULT_RASTERIZE_VECTORS, DEFAULT_REMOVE_PRINT_PROFILE,
+    DEFAULT_MODE, PROFILES,
+)
 
 
 def desktop():
@@ -37,6 +40,9 @@ def main():
     parser.add_argument("--remove-print-profile", action=argparse.BooleanOptionalAction,
                         default=DEFAULT_REMOVE_PRINT_PROFILE,
                         help="PDF 전자책 고압축에서 검증을 통과하면 인쇄용 색상 프로필 제거 (기본값 켜짐)")
+    parser.add_argument("--rasterize-vectors", action=argparse.BooleanOptionalAction,
+                        default=DEFAULT_RASTERIZE_VECTORS,
+                        help="PDF 전자책 고압축에서 복잡한 벡터 그림만 288 dpi JPEG로 변환 (기본값 꺼짐)")
     parser.add_argument("--epub-png-to-jpeg", action=argparse.BooleanOptionalAction,
                         default=DEFAULT_EPUB_PNG_TO_JPEG, help="EPUB의 불투명 PNG를 JPEG로 변환 (기본값 켜짐)")
     if sys.platform.startswith("linux"):
@@ -79,7 +85,8 @@ def main():
         try:
             result = compress(source, args.mode, args.output_dir, progress if args.events else None,
                               minimum_savings=args.minimum_savings, epub_png_to_jpeg=args.epub_png_to_jpeg,
-                              remove_print_profile=args.remove_print_profile, ebook_worker=run_ebook_worker)
+                              remove_print_profile=args.remove_print_profile, rasterize_vectors=args.rasterize_vectors,
+                              ebook_worker=run_ebook_worker)
         except Exception as exc:
             event = {"error": str(exc) or type(exc).__name__}
             event.update(original_copy_event(source, args.output_dir, failure_suffix(exc)))

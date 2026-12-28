@@ -32,6 +32,16 @@ def print_profile_checkbox(enabled, mode):
     return checkbox
 
 
+def rasterize_vectors_checkbox(enabled, mode):
+    checkbox = QCheckBox("복잡한 벡터 그림을 이미지로 변환 (288 dpi)")
+    checkbox.setChecked(enabled)
+    checkbox.setToolTip("전자책 고압축에서만 적용합니다. JPEG 품질 85로 변환하고 투명도를 유지합니다. "
+                        "크게 확대할 때 선이 흐려질 수 있으며 처리 시간이 늘어납니다.")
+    checkbox.setEnabled(mode.currentData() == "ebook")
+    mode.currentIndexChanged.connect(lambda: checkbox.setEnabled(mode.currentData() == "ebook"))
+    return checkbox
+
+
 class FolderPicker(QWidget):
     def __init__(self, path, placeholder="폴더를 선택하세요", *, allow_clear=False):
         super().__init__()

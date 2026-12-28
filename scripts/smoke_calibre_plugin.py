@@ -148,6 +148,9 @@ def check_settings(ui, action, jobs, root):
             check(setting.isChecked() and setting.isEnabled(), "Wrong default profile setting")
             check(dialog.epub_png_to_jpeg.isEnabled(), "EPUB conversion disabled in ebook mode")
             setting.setChecked(False)
+        if hasattr(dialog, "rasterize_vectors"):
+            check(not dialog.rasterize_vectors.isChecked() and dialog.rasterize_vectors.isEnabled(), "Vector default")
+            dialog.rasterize_vectors.setChecked(True)
         dialog.mode.setCurrentIndex(dialog.mode.findData("light"))
         dialog.minimum.setValue(23)
         if has_cpu_priority:
@@ -163,6 +166,8 @@ def check_settings(ui, action, jobs, root):
     priority = {"cpu_priority": "normal"} if has_cpu_priority else {}
     if hasattr(CompressionSettings, "remove_print_profile"):
         priority["remove_print_profile"] = False
+    if hasattr(CompressionSettings, "rasterize_vectors"):
+        priority["rasterize_vectors"] = True
     expected = CompressionSettings(mode="light", minimum_savings=23, backup_folder=str(folder), **priority)
     check(ui.load_settings() == expected, "Settings were not persisted")
 
@@ -181,7 +186,10 @@ def check_settings(ui, action, jobs, root):
         saved = config["compression"]
         if hasattr(CompressionSettings, "remove_print_profile"):
             check(jobs[-1].kwargs["remove_print_profile"] is False, "Profile opt-out was not passed to worker")
-        legacy = {key: value for key, value in saved.items() if key not in ("cpu_priority", "remove_print_profile")}
+        if hasattr(CompressionSettings, "rasterize_vectors"):
+            check(jobs[-1].kwargs["rasterize_vectors"] is True, "Vector setting missed the worker")
+        legacy = {key: value for key, value in saved.items()
+                  if key not in ("cpu_priority", "remove_print_profile", "rasterize_vectors")}
         config["compression"] = legacy
         check(ui.load_settings() == CompressionSettings(**legacy), "Older settings were not loaded with low priority")
         config["compression"] = {**legacy, "cpu_priority": ["high"]}
@@ -345,6 +353,17 @@ def check_ebook_pdf(worker, db, book_id, root, plugin_path, digest):
 
     settings = CompressionSettings()
     check(settings.mode == "ebook" and "PDF·EPUB" in settings.summary(), settings.summary())
+    if hasattr(settings, "rasterize_vectors"):
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
+        try:
+            from pdf_fixture import make_vector_pdf
+        finally:
+            sys.path.pop(0)
+        vector = root / "벡터.pdf"
+        make_vector_pdf(vector)
+        result = worker.compress_book(vector, "ebook", root, plugin_path, rasterize_vectors=True)
+        check(result.path and "벡터 그림 변환 1개" in result.note, result)
+        print("PASS: vector option in isolated Calibre worker")
     books = [(book_id, "Reading", fmt) for fmt in ("PDF", "EPUB", "AZW3")]
     out = root / "default"
     out.mkdir()

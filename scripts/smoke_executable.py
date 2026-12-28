@@ -23,6 +23,7 @@ from bookpress import AUTHOR, __version__
 from bookpress.about import InformationDialog
 from bookpress.desktop import APP_ICON, DESKTOP_ID
 from bookpress.gui import DefaultsDialog, Window, launch
+from pdf_fixture import make_vector_pdf
 from test_azw3 import FIXTURE
 from test_compression import make_epub, make_pdf
 
@@ -89,9 +90,11 @@ def check_settings(path, target):
         assert dialog.mode.currentData() == "ebook"
         assert dialog.remove_print_profile.isChecked() and dialog.remove_print_profile.isEnabled()
         assert dialog.epub_png_to_jpeg.isEnabled()
+        assert dialog.rasterize_vectors.isEnabled() and not dialog.rasterize_vectors.isChecked()
+        dialog.rasterize_vectors.setChecked(True)
         dialog.remove_print_profile.setChecked(False)
         dialog.mode.setCurrentIndex(dialog.mode.findData("light"))
-        assert not dialog.remove_print_profile.isEnabled()
+        assert not dialog.remove_print_profile.isEnabled() and not dialog.rasterize_vectors.isEnabled()
         assert dialog.minimum.value() == 10
         dialog.minimum.setValue(23)
         dialog.folder.field.setText(str(target))
@@ -112,7 +115,7 @@ def check_settings(path, target):
 
     restored = Window(QSettings(str(path), QSettings.Format.IniFormat))
     try:
-        assert not restored.remove_print_profile
+        assert not restored.remove_print_profile and restored.rasterize_vectors
         assert restored.mode == "light" and restored.output_dir == target
         assert restored.minimum_savings == 23 and "23%" in restored.status.text()
     finally:
@@ -160,6 +163,14 @@ def main():
         for event, suffix in zip(completed, ("_ebook", "_ebook", "_recommended"), strict=True):
             output = Path(event["path"])
             assert output.is_file() and output.stem.endswith(suffix), event
+        vector = folder / "벡터.pdf"
+        make_vector_pdf(vector)
+        result = subprocess.run(
+            [str(executable), "--events", "--rasterize-vectors", str(vector)],
+            cwd=temporary, capture_output=True, timeout=120, check=True,
+        )
+        event = json.loads(result.stdout.splitlines()[-1])
+        assert event["path"] and "벡터 그림 변환 1개" in event["note"], event
         bad = folder / "broken.pdf"
         bad.write_bytes(b"broken")
         result = subprocess.run(

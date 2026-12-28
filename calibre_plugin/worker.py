@@ -8,7 +8,10 @@ from calibre.utils.filenames import sanitize_file_name
 from calibre.utils.ipc.simple_worker import WorkerError, fork_job
 
 from .engine.core import Result, compress, copy_original
-from .engine.profiles import DEFAULT_EPUB_PNG_TO_JPEG, DEFAULT_REMOVE_PRINT_PROFILE, EBOOK_TIMEOUT
+from .engine.profiles import (
+    DEFAULT_EPUB_PNG_TO_JPEG, DEFAULT_RASTERIZE_VECTORS, DEFAULT_REMOVE_PRINT_PROFILE,
+    EBOOK_TIMEOUT,
+)
 from .native import load_pymupdf
 
 
@@ -18,7 +21,8 @@ LOW_CPU_NICENESS = 10
 
 
 def run_compression(source, mode, folder, plugin_path, *, cpu_priority,
-                    epub_png_to_jpeg=DEFAULT_EPUB_PNG_TO_JPEG, remove_print_profile=DEFAULT_REMOVE_PRINT_PROFILE):
+                    epub_png_to_jpeg=DEFAULT_EPUB_PNG_TO_JPEG, remove_print_profile=DEFAULT_REMOVE_PRINT_PROFILE,
+                    rasterize_vectors=DEFAULT_RASTERIZE_VECTORS):
     """Run in a Calibre worker process, independent of the library and GUI."""
     source = Path(source)
     try:
@@ -29,21 +33,22 @@ def run_compression(source, mode, folder, plugin_path, *, cpu_priority,
         if source.suffix.lower() == ".pdf":
             load_pymupdf(plugin_path)
         result = compress(source, mode, folder, epub_png_to_jpeg=epub_png_to_jpeg,
-                          remove_print_profile=remove_print_profile)
+                          remove_print_profile=remove_print_profile, rasterize_vectors=rasterize_vectors)
     except (ValueError, OSError, RuntimeError, ImportError) as exc:
         return None, str(exc) or type(exc).__name__
     return (str(result.path) if result.path is not None else None, result.before, result.after, result.note), None
 
 
 def compress_book(source, mode, folder, plugin_path, *, cpu_priority=DEFAULT_CPU_PRIORITY,
-                  epub_png_to_jpeg=DEFAULT_EPUB_PNG_TO_JPEG, remove_print_profile=DEFAULT_REMOVE_PRINT_PROFILE):
+                  epub_png_to_jpeg=DEFAULT_EPUB_PNG_TO_JPEG, remove_print_profile=DEFAULT_REMOVE_PRINT_PROFILE,
+                  rasterize_vectors=DEFAULT_RASTERIZE_VECTORS):
     ebook_pdf = mode == "ebook" and Path(source).suffix.lower() == ".pdf"
     try:
         result, error = fork_job(
             __name__, "run_compression",
             args=(str(source), mode, str(folder) if folder is not None else None, str(plugin_path)),
             kwargs={"cpu_priority": cpu_priority, "epub_png_to_jpeg": epub_png_to_jpeg,
-                    "remove_print_profile": remove_print_profile},
+                    "remove_print_profile": remove_print_profile, "rasterize_vectors": rasterize_vectors},
             # Large books can take several minutes, especially at low priority.
             priority=cpu_priority, timeout=EBOOK_TIMEOUT if ebook_pdf else float("inf"), no_output=True,
         )["result"]
@@ -152,7 +157,8 @@ def replace_library_format(db, book_id, fmt, source, compressed, *, backup_folde
 
 def export_books(db, books, folder, mode, plugin_path, *, abort, log, notifications,
                  backup_folder=None, minimum_savings=DEFAULT_MINIMUM_SAVINGS, cpu_priority=DEFAULT_CPU_PRIORITY,
-                 epub_png_to_jpeg=DEFAULT_EPUB_PNG_TO_JPEG, remove_print_profile=DEFAULT_REMOVE_PRINT_PROFILE):
+                 epub_png_to_jpeg=DEFAULT_EPUB_PNG_TO_JPEG, remove_print_profile=DEFAULT_REMOVE_PRINT_PROFILE,
+                 rasterize_vectors=DEFAULT_RASTERIZE_VECTORS):
     if folder is not None and not folder.is_dir():
         raise OSError(f"압축 사본 저장 폴더를 찾을 수 없습니다. {folder}")
     saved = unchanged = failed = savings = 0
@@ -170,7 +176,8 @@ def export_books(db, books, folder, mode, plugin_path, *, abort, log, notificati
                 if not db.copy_format_to(book_id, fmt, str(source)):
                     raise ValueError("서재에서 파일을 복사할 수 없습니다.")
                 result = compress_book(source, mode, folder, plugin_path, cpu_priority=cpu_priority,
-                                       epub_png_to_jpeg=epub_png_to_jpeg, remove_print_profile=remove_print_profile)
+                                       epub_png_to_jpeg=epub_png_to_jpeg, remove_print_profile=remove_print_profile,
+                                       rasterize_vectors=rasterize_vectors)
                 backup = None
                 keep_original = (
                     folder is None

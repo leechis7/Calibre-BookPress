@@ -9,6 +9,11 @@ from . import AUTHOR, SUPPORTED_FORMATS, __version__
 
 PROJECT_URL = "https://github.com/leechis7/Calibre-BookPress"
 RELEASE_HISTORY = (
+    ("0.9.0", (
+        "PDF 전자책 고압축에서 ICC 기반 CMYK 그림을 화면용 RGB로 변환하고 조건에 맞는 그림과 투명도 마스크를 함께 축소합니다.",
+        "벡터 그리기 명령을 무손실로 최적화합니다. 설정에서 복잡한 그림만 288 dpi JPEG로 변환할 수 있습니다.",
+        "화면 차이가 큰 그림은 원본으로 되돌린 뒤 전체 페이지를 다시 검증합니다. 구조와 본문 연결을 확인할 수 있는 태그 PDF도 지원합니다.",
+    )),
     ("0.8.0", (
         "PDF·EPUB의 기본 방식을 전자책 고압축으로 변경했습니다. AZW3는 권장 압축을 사용하며 기존에 저장한 설정은 유지됩니다.",
         "PDF의 인쇄용 색상 프로필 제거를 설정할 수 있습니다. 표지의 일부 색상 차이를 허용하고 모든 페이지를 검증합니다.",
