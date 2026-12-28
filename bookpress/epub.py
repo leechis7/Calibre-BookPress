@@ -34,6 +34,8 @@ _MAX_BUFFERED_BYTES = 64 * 1024 * 1024
 
 class InvalidOutput(ValueError):
     """The generated EPUB failed validation before publication."""
+    code = "epub_integrity"
+    stage = "verify"
 
 
 def _read_xml(book: ZipFile, name: str) -> ElementTree.Element:
@@ -223,7 +225,7 @@ def _verify_archive(book, destination, entries, packages, media, replacements, r
 def compress_epub(
     source: Path, destination: Path, mode: str, progress: Callable[[int, int], None], *,
     png_to_jpeg: bool = DEFAULT_EPUB_PNG_TO_JPEG,
-) -> None:
+) -> str:
     try:
         with ZipFile(source) as book, ExitStack() as resources:
             entries = book.infolist()
@@ -258,8 +260,10 @@ def compress_epub(
                 if mode == "lossless":
                     raise
                 # Retain every original resource if a lossy result cannot be verified.
+                mode = "lossless"
                 _write_archive(book, destination, entries, "lossless", {}, lambda done: None)
                 _verify_archive(book, destination, entries, packages, {}, {}, {}, Counter(), set())
             progress(total, total)
+            return mode
     except (BadZipFile, ElementTree.ParseError, zlib.error, NotImplementedError) as exc:
         raise ValueError("EPUB 파일이 손상되었거나 지원하지 않는 형식입니다.") from exc

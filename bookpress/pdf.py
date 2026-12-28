@@ -30,6 +30,11 @@ _MAX_COVER_COLOR_DIFFERENCE = 48
 
 class InvalidPDFResult(ValueError):
     """A compressed PDF did not preserve a checked property of the source."""
+    stage = "verify"
+
+    def __init__(self, message, code="pdf_structure"):
+        super().__init__(message)
+        self.code = code
 
 
 class RenderFailures(InvalidPDFResult):
@@ -37,7 +42,7 @@ class RenderFailures(InvalidPDFResult):
 
     def __init__(self, pages):
         self.pages = pages
-        super().__init__(f"PDF {pages[0] + 1}쪽 등 {len(pages)}쪽의 렌더링이 달라졌습니다.")
+        super().__init__(f"PDF {pages[0] + 1}쪽 등 {len(pages)}쪽의 렌더링이 달라졌습니다.", "pdf_render")
 
 
 def _check_source(doc: pymupdf.Document) -> None:
@@ -60,9 +65,9 @@ def _check_source(doc: pymupdf.Document) -> None:
         raise ValueError("전자 서명 보호를 위해 서명된 PDF는 건너뜁니다.")
 
 
-def _can_verify(doc: pymupdf.Document, *, catalog_keys=_UNVERIFIED_CATALOG_KEYS) -> bool:
+def _can_verify(doc: pymupdf.Document, *, catalog_keys=_UNVERIFIED_CATALOG_KEYS, attachments=False) -> bool:
     catalog = doc.pdf_catalog()
-    if doc.embfile_count() or any(doc.xref_get_key(catalog, key)[0] != "null" for key in catalog_keys):
+    if (not attachments and doc.embfile_count()) or any(doc.xref_get_key(catalog, key)[0] != "null" for key in catalog_keys):
         return False
     for page in doc:
         if doc.xref_get_key(page.xref, "AA")[0] != "null" or doc.xref_get_key(page.xref, "AF")[0] != "null":
@@ -179,23 +184,23 @@ def _verify_page(before, after, lossy, *, cover=False, ebook=False, rasterized=0
         # All referenced streams are separately verified. Exact program bytes
         # avoid materializing millions of vector segments as Python objects.
         if before.read_contents() != after.read_contents() or before.get_texttrace() != after.get_texttrace():
-            raise InvalidPDFResult("PDF 본문 또는 그리기 명령이 달라졌습니다.")
+            raise InvalidPDFResult("PDF 본문 또는 그리기 명령이 달라졌습니다.", "pdf_content")
     elif before.get_texttrace() != after.get_texttrace() or before.get_drawings(extended=True) != after.get_drawings(extended=True):
         raise InvalidPDFResult("PDF 본문 텍스트 또는 벡터 그림이 달라졌습니다.")
     if not lossy and before.read_contents() != after.read_contents():
         raise InvalidPDFResult("무손실 압축 후 PDF 페이지 내용이 달라졌습니다.")
     if ([_stable_link(link) for link in before.get_links()] != [_stable_link(link) for link in after.get_links()]
             or _annotation_content(before) != _annotation_content(after)):
-        raise InvalidPDFResult("PDF 페이지의 링크 또는 주석이 달라졌습니다.")
+        raise InvalidPDFResult("PDF 페이지의 링크 또는 주석이 달라졌습니다.", "pdf_links")
     original = _page_images(before, lossy)
     saved = _page_images(after, lossy)
     if rasterized:
         # The new image operators may only interleave existing placements.
         remaining = iter(saved)
         if len(saved) != len(original) + rasterized or any(item not in remaining for item in original):
-            raise InvalidPDFResult("그림 변환 후 PDF 이미지 배치가 달라졌습니다.")
+            raise InvalidPDFResult("그림 변환 후 PDF 이미지 배치가 달라졌습니다.", "pdf_placement")
     elif original != saved:
-        raise InvalidPDFResult("PDF 이미지 배치가 달라졌습니다.")
+        raise InvalidPDFResult("PDF 이미지 배치가 달라졌습니다.", "pdf_placement")
     if not ebook and not _same_render(before, after, lossy, cover=cover):
         raise InvalidPDFResult("PDF 페이지의 렌더링을 확인할 수 없습니다.")
 
@@ -210,7 +215,7 @@ def _verify_result(source, destination, lossy, page_verified, *, ebook_check=Non
         if not result.is_pdf or result.page_count != source.page_count or result.is_repaired:
             raise InvalidPDFResult("압축한 PDF의 구조 또는 페이지 수를 확인할 수 없습니다.")
         if _navigation(source) != _navigation(result) or _book_metadata(source) != _book_metadata(result):
-            raise InvalidPDFResult("압축한 PDF의 목차, 페이지 번호 또는 메타데이터가 달라졌습니다.")
+            raise InvalidPDFResult("압축한 PDF의 목차, 페이지 번호 또는 메타데이터가 달라졌습니다.", "pdf_navigation")
         if ebook_check is not None:
             ebook_check(source, result)
         failures = []
@@ -221,10 +226,16 @@ def _verify_result(source, destination, lossy, page_verified, *, ebook_check=Non
             _verify_page(before, after, lossy, cover=cover, ebook=ebook_check is not None, rasterized=rasterized)
             if ebook_check is not None:
                 if before.xref != after.xref or before.get_text() != after.get_text():
-                    raise InvalidPDFResult(f"PDF {index + 1}쪽의 순서 또는 본문이 달라졌습니다.")
-                if not _ebook_render(before, after, cover):
+                    raise InvalidPDFResult(f"PDF {index + 1}쪽의 순서 또는 본문이 달라졌습니다.", "pdf_text")
+                if not lossy:
+                    if not (_same_render(before, after, False)
+                            and _same_render(before, after, False, high_resolution=True)):
+                        raise InvalidPDFResult("무손실 PDF 화면이 달라졌습니다.", "pdf_render")
+                elif not _ebook_render(before, after, cover):
                     failures.append(index)
             page_verified(index + 1)
+        if source.is_repaired:
+            raise ValueError("원본 PDF를 읽는 중 손상이 발견되었습니다.")
         if result.is_repaired:
             raise InvalidPDFResult("압축한 PDF를 읽는 중 구조 복구가 필요했습니다.")
         if failures:
@@ -245,7 +256,7 @@ def compress_pdf(
     destination: Path,
     mode: str,
     progress: Callable[[int, int], None],
-) -> bool:
+) -> str | bool:
     progress(0, 1)
     try:
         with pymupdf.open(source) as original:
@@ -255,6 +266,7 @@ def compress_pdf(
                 return False
             total = original.page_count + 3
             progress(1, total)
+            retried = False
             profile = None if mode == "lossless" else PROFILES[mode]
             try:
                 _save_candidate(source, destination, profile)
@@ -263,12 +275,13 @@ def compress_pdf(
             except (InvalidPDFResult, pymupdf.FileDataError, mupdf.FzErrorBase, RuntimeError) as exc:
                 if profile is None:
                     raise InvalidPDFResult("압축한 PDF의 내용이나 구조를 확인할 수 없습니다.") from exc
+                retried = True
                 _save_candidate(source, destination, None)
                 # Start the retry with clean rendering state for both documents.
                 with pymupdf.open(source) as retry_original:
                     _verify_result(retry_original, destination, False, lambda done: None)
             progress(total, total)
-            return True
+            return "lossless" if profile is None or retried else mode
     except pymupdf.FileDataError as exc:
         raise ValueError("PDF를 열 수 없습니다. 파일 형식과 손상 여부를 확인하세요.") from exc
     except mupdf.FzErrorBase as exc:

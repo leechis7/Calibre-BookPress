@@ -144,13 +144,18 @@ def check_settings(ui, action, jobs, root):
         check(not dialog.save_button.isEnabled(), "A folder is required for the default setting")
         if hasattr(dialog, "remove_print_profile"):
             setting = dialog.remove_print_profile
-            check(dialog.mode.currentData() == "ebook", "Wrong default compression mode")
+            check(dialog.mode.currentData() == "auto", "Wrong default compression mode")
             check(setting.isChecked() and setting.isEnabled(), "Wrong default profile setting")
             check(dialog.epub_png_to_jpeg.isEnabled(), "EPUB conversion disabled in ebook mode")
             setting.setChecked(False)
         if hasattr(dialog, "rasterize_vectors"):
             check(not dialog.rasterize_vectors.isChecked() and dialog.rasterize_vectors.isEnabled(), "Vector default")
             dialog.rasterize_vectors.setChecked(True)
+        from PyQt6.QtWidgets import QPushButton
+        dialog.mode.setCurrentIndex(dialog.mode.findData("ebook"))
+        next(b for b in dialog.findChildren(QPushButton) if b.text() == "압축 방식 초기화").click()
+        if dialog.mode.count() != 6 or dialog.mode.currentData() != "auto":
+            raise AssertionError("Reset must select auto among six modes")
         dialog.mode.setCurrentIndex(dialog.mode.findData("light"))
         dialog.minimum.setValue(23)
         if has_cpu_priority:
@@ -352,7 +357,7 @@ def check_ebook_pdf(worker, db, book_id, root, plugin_path, digest):
     from calibre_plugins.bookpress.settings import CompressionSettings
 
     settings = CompressionSettings()
-    check(settings.mode == "ebook" and "PDF·EPUB" in settings.summary(), settings.summary())
+    check(settings.mode == "auto" and "PDF·EPUB" in settings.summary(), settings.summary())
     if hasattr(settings, "rasterize_vectors"):
         sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
         try:
@@ -373,9 +378,10 @@ def check_ebook_pdf(worker, db, book_id, root, plugin_path, digest):
     for name in ("*_ebook.pdf", "*_ebook.epub", "*_recommended.azw3"):
         check(len(list(out.glob(name))) == 1, name)
 
-    def run(minimum=10):
+    def run(minimum=10, delete_backup=False):
         return worker.export_books(db, books[:1], None, settings.mode, plugin_path, abort=Event(), log=Mock(),
-                                   notifications=Queue(), minimum_savings=minimum, backup_folder=root)
+                                   notifications=Queue(), minimum_savings=minimum, backup_folder=root,
+                                   delete_backup=delete_backup)
 
     result = run(100)
     check(result[:3] == (0, 1, 0) and db.format_hash(book_id, "PDF") == digest, result)
@@ -401,7 +407,17 @@ def check_ebook_pdf(worker, db, book_id, root, plugin_path, digest):
     check(db.format_hash(book_id, "PDF") != digest, "PDF was not replaced")
     check(db.add_format(book_id, "PDF", str(backups[0]), replace=True, run_hooks=False), "Restore failed")
     check(db.format_hash(book_id, "PDF") == digest, "Restored PDF differs")
-    print("PASS: default PDF/EPUB/AZW3 modes, savings threshold, backups and metadata rollback")
+    with patch.object(worker, "_check_readback", side_effect=OSError("readback failure")):
+        result = run(delete_backup=True)
+    check(result[:3] == (0, 0, 1) and db.format_hash(book_id, "PDF") == digest, result)
+    retained = set(root.glob("Reading*원본*.pdf"))
+    check(len(retained) == 3, retained)
+    result = run(delete_backup=True)
+    check(result[:3] == (1, 0, 0) and db.format_hash(book_id, "PDF") != digest, result)
+    check(set(root.glob("Reading*원본*.pdf")) == retained, result)
+    check(all(worker._sha256(p) == digest for p in retained), retained)
+    check(db.add_format(book_id, "PDF", str(backups[0]), replace=True, run_hooks=False), "Restore failed")
+    print("PASS: auto PDF/EPUB/AZW3, threshold, readback, rollback and optional backup cleanup")
 
 
 def main():

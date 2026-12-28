@@ -154,7 +154,7 @@ class ModeButton(QPushButton):
         self.setAccessibleName(self.profile.label)
         self.setCheckable(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setMinimumSize(146, 85)
+        self.setMinimumSize(136, 85)
         self.setToolTip(f"{self.profile.label} · {self.profile.caption}")
 
     def paintEvent(self, event):
@@ -204,12 +204,15 @@ class DefaultsDialog(QDialog):
         self.rasterize_vectors = rasterize_vectors_checkbox(rasterize_vectors, self.mode)
         self.folder = FolderPicker(folder, "각 원본 파일과 같은 폴더", allow_clear=True)
         form.addRow("기본 압축 방식", self.mode)
+        form.addRow("", QLabel("v0.9.0 기본값은 자동입니다. 기존 수동 선택은 유지됩니다."))
         form.addRow("최소 절감률", self.minimum)
-        form.addRow("PDF 전자책 고압축", self.remove_print_profile)
+        form.addRow("PDF 자동·고압축", self.remove_print_profile)
         form.addRow("", self.rasterize_vectors)
         form.addRow("EPUB 이미지", self.epub_png_to_jpeg)
         form.addRow("기본 저장 위치", self.folder)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        reset = buttons.addButton("압축 방식 초기화", QDialogButtonBox.ButtonRole.ResetRole)
+        reset.clicked.connect(lambda: self.mode.setCurrentIndex(self.mode.findData(DEFAULT_MODE)))
         buttons.button(QDialogButtonBox.StandardButton.Save).setText("저장")
         buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("취소")
         buttons.accepted.connect(self.accept)
@@ -225,7 +228,7 @@ class Window(QWidget):
         self.setWindowTitle(f"Bookpress v{__version__} · 전자책 압축")
         self.setObjectName("window")
         self.setAcceptDrops(True)
-        self.resize(870, 660)
+        self.resize(960, 660)
         self.setMinimumSize(734, 625)
         self.books = []
         self.preferences = preferences if preferences is not None else QSettings("Bookpress", "Bookpress")
@@ -295,7 +298,7 @@ class Window(QWidget):
         self.table.setAcceptDrops(False)
         self.table.header().setStretchLastSection(False)
         self.table.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        for column, width in [(1, 112), (2, 112), (3, 143)]:
+        for column, width in [(1, 112), (2, 112), (3, 225)]:
             self.table.setColumnWidth(column, width)
         self.table.itemDoubleClicked.connect(self.open_result)
         self.table.itemSelectionChanged.connect(self.update_remove)
@@ -396,6 +399,9 @@ class Window(QWidget):
     def update_mode(self):
         self.mode = next(key for key, btn in self.modes.items() if btn.isChecked())
         profile = PROFILES[self.mode]
+        if self.mode == "auto":
+            self.info.setText("PDF 고압축 → 화질 우선 재시도 → 무손실 · EPUB 고압축 · AZW3 권장")
+            return
         if self.mode == "ebook":
             choice = "제거 시도" if self.remove_print_profile else "유지"
             vectors = "벡터 288 dpi" if self.rasterize_vectors else "벡터 유지"
@@ -546,9 +552,9 @@ class Window(QWidget):
         self.result = {}
         program, args = worker_command()
         args.extend(["--events", "--mode", mode, "--minimum-savings", str(self.minimum_savings)])
-        if fmt == "PDF" and mode == "ebook" and not self.remove_print_profile:
+        if fmt == "PDF" and mode in ("auto", "ebook") and not self.remove_print_profile:
             args.append("--no-remove-print-profile")
-        if fmt == "PDF" and mode == "ebook" and self.rasterize_vectors:
+        if fmt == "PDF" and mode in ("auto", "ebook") and self.rasterize_vectors:
             args.append("--rasterize-vectors")
         if fmt == "EPUB" and not self.saved_epub_png_to_jpeg():
             args.append("--no-epub-png-to-jpeg")
@@ -613,15 +619,18 @@ class Window(QWidget):
             self.row.setForeground(3, QColor("#b1422e"))
             self.errors += 1
         elif result.get("path"):
-            self.row.setText(3, f"{result['reduction']:.1f}% 절감")
-            note = result.get("note")
+            selected = PROFILES.get(result.get("selected_mode"))
+            label = selected.label + " · " if selected else ""
+            self.row.setText(3, f"{label}{result['reduction']:.1f}% 절감")
+            note = "\n".join(filter(None, [result.get("note"),
+                                          *(a.get("detail") for a in result.get("attempts", []))]))
             self.row.setToolTip(3, (note + "\n" if note else "") + path + "\n두 번 클릭하면 파일을 엽니다.")
             self.row.setForeground(3, QColor(TEAL))
             self.saved += 1
             self.savings += result["before"] - result["after"]
         else:
             reason = original_retention_reason(result)
-            self.row.setText(3, "원본 유지 · 사본 저장" if path else "원본 유지")
+            self.row.setText(3, "원본 유지 · " + ("절감률 기준 이하" if "skipped_reduction" in result else reason))
             self.row.setToolTip(3, f"{reason}\n원본 사본 저장 · {path}" if path else reason)
         self.index += 1
         self.run_next()

@@ -225,10 +225,10 @@ class Optimizations(unittest.TestCase):
         before = self.path.read_bytes()
         with patch.object(pdf, "_ebook_render", return_value=False), \
                 patch.object(ebook_pdf, "monotonic", side_effect=(0, 121)), self.assertRaises(pdf.RenderFailures):
-            compress(self.path)
+            compress(self.path, "ebook")
         with patch.object(pdf, "_ebook_render", side_effect=[False, True, False]), \
                 self.assertRaises(pdf.RenderFailures):
-            compress(self.path)
+            compress(self.path, "ebook")
         self.assertEqual(before, self.path.read_bytes())
         self.assertEqual(list(self.path.parent.iterdir()), [self.path])
 

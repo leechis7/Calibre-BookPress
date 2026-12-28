@@ -2,10 +2,15 @@
 
 from collections.abc import Callable
 from os import fstat
+from hashlib import sha256
+from io import BytesIO
 from pathlib import Path
 from struct import pack_into, unpack_from
 from typing import BinaryIO
 
+from PIL import Image
+
+from .diagnostics import CompressionError
 from .images import optimize_image
 
 
@@ -105,7 +110,7 @@ def _image_records(metadata: bytes, count: int) -> tuple[int, set[int], bool]:
     return first_resource, protected, fixed_layout
 
 
-def _write_image(book: BinaryIO, out: BinaryIO, length: int, mode: str, *, resize: bool) -> None:
+def _write_image(book: BinaryIO, out: BinaryIO, length: int, mode: str, *, resize: bool):
     prefix = _read(book, min(8, length))
     if prefix.startswith((_JPEG_HEADER, _PNG_HEADER)):
         data = prefix + _read(book, length - len(prefix))
@@ -115,9 +120,9 @@ def _write_image(book: BinaryIO, out: BinaryIO, length: int, mode: str, *, resiz
         if image.endswith(end):
             optimized = optimize_image(image, mode, resize=resize)
             if len(optimized) < len(image):
-                out.write(optimized)
-                out.write(data[len(image):])
-                return
+                encoded = optimized + data[len(image):]
+                out.write(encoded)
+                return sha256(encoded).digest()
         out.write(data)
     else:
         out.write(prefix)
@@ -136,6 +141,7 @@ def compress_azw3(
         book.seek(offsets[0])
         first_resource, protected, fixed_layout = _image_records(_read(book, metadata_length), count)
         book.seek(_PDB_HEADER_SIZE + len(table))
+        changed = {}
         progress(0, count)
         with destination.open("wb") as out:
             out.write(header)
@@ -145,9 +151,44 @@ def compress_azw3(
                 pack_into(">I", table, index * _RECORD_ENTRY_SIZE, out.tell())
                 length = end - start
                 if mode != "lossless" and index >= first_resource and index not in protected and length <= _MAX_IMAGE_BYTES:
-                    _write_image(book, out, length, mode, resize=not fixed_layout)
+                    digest = _write_image(book, out, length, mode, resize=not fixed_layout)
+                    if digest:
+                        changed[index] = digest
                 else:
                     _copy(book, out, length)
                 progress(index + 1, count)
             out.seek(_PDB_HEADER_SIZE)
             out.write(table)
+        _verify_records(book, destination, header, table, offsets, changed)
+
+
+def _verify_records(book, destination, header, table, offsets, changed):
+    def mismatch():
+        raise CompressionError("azw3_records", "압축한 AZW3 레코드가 일치하지 않습니다.", "verify")
+
+    with destination.open("rb") as saved:
+        try:
+            result_header, result_table, positions = _record_table(saved)
+        except ValueError:
+            mismatch()
+        if header != result_header or table != result_table or positions[0] != offsets[0]:
+            mismatch()
+        book.seek(saved.tell())
+        for i, end in enumerate(offsets):
+            if i - 1 in changed:
+                data = _read(saved, positions[i] - saved.tell())
+                if sha256(data).digest() != changed[i - 1]:
+                    mismatch()
+                try:
+                    with Image.open(BytesIO(data), formats=("JPEG", "PNG")) as image:
+                        image.load()
+                except (OSError, ValueError, SyntaxError):
+                    mismatch()
+                book.seek(end)
+            else:
+                if positions[i] - saved.tell() != end - book.tell():
+                    mismatch()
+                while book.tell() < end:
+                    n = min(_COPY_CHUNK, end - book.tell())
+                    if _read(book, n) != _read(saved, n):
+                        mismatch()

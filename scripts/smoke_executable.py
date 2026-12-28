@@ -87,12 +87,16 @@ def check_information(window):
 
 def check_settings(path, target):
     def edit(dialog):
-        assert dialog.mode.currentData() == "ebook"
+        assert dialog.mode.currentData() == "auto"
         assert dialog.remove_print_profile.isChecked() and dialog.remove_print_profile.isEnabled()
         assert dialog.epub_png_to_jpeg.isEnabled()
         assert dialog.rasterize_vectors.isEnabled() and not dialog.rasterize_vectors.isChecked()
         dialog.rasterize_vectors.setChecked(True)
         dialog.remove_print_profile.setChecked(False)
+        dialog.mode.setCurrentIndex(dialog.mode.findData("ebook"))
+        next(b for b in dialog.findChildren(QPushButton) if b.text() == "압축 방식 초기화").click()
+        if dialog.mode.count() != 6 or dialog.mode.currentData() != "auto":
+            raise AssertionError("Reset must select auto among six modes")
         dialog.mode.setCurrentIndex(dialog.mode.findData("light"))
         assert not dialog.remove_print_profile.isEnabled() and not dialog.rasterize_vectors.isEnabled()
         assert dialog.minimum.value() == 10
@@ -163,6 +167,7 @@ def main():
         for event, suffix in zip(completed, ("_ebook", "_ebook", "_recommended"), strict=True):
             output = Path(event["path"])
             assert output.is_file() and output.stem.endswith(suffix), event
+            assert event["requested_mode"] == "auto" and event["selected_mode"] == suffix[1:], event
         vector = folder / "벡터.pdf"
         make_vector_pdf(vector)
         result = subprocess.run(
@@ -211,7 +216,7 @@ def main():
             sys, "executable", str(executable)
         ):
             window = Window(QSettings(str(folder / "default.ini"), QSettings.Format.IniFormat))
-            assert window.mode == "ebook"
+            assert window.mode == "auto"
             window.add_files([str(path) for path in inputs])
             try:
                 with patch("bookpress.gui.Window", return_value=window), patch.object(app, "exec", return_value=0):

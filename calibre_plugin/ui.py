@@ -104,6 +104,7 @@ class BookpressAction(InterfaceAction):
             "bookpress", f"Bookpress · 파일 {len(books)}개 압축", export_books,
             (db, books, folder, settings.mode, self.plugin_path),
             {"backup_folder": backup_folder, "minimum_savings": settings.minimum_savings,
+             "delete_backup": settings.destination == "backup" and settings.delete_backup,
              "remove_print_profile": settings.remove_print_profile, "rasterize_vectors": settings.rasterize_vectors,
              "cpu_priority": settings.cpu_priority, "epub_png_to_jpeg": settings.epub_png_to_jpeg},
             Dispatcher(partial(self.compression_finished, db=db, refresh_ids=refresh_ids)),

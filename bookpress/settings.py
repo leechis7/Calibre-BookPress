@@ -8,7 +8,7 @@ from .profiles import PROFILES
 def mode_picker(selected):
     picker = QComboBox()
     for mode, profile in PROFILES.items():
-        picker.addItem(profile.label + (f" ({profile.caption} · AZW3 권장)" if mode == "ebook" else ""), mode)
+        picker.addItem(profile.label + (f" ({profile.caption} · AZW3 권장)" if mode in ("auto", "ebook") else ""), mode)
     picker.setCurrentIndex(picker.findData(selected))
     return picker
 
@@ -25,20 +25,20 @@ def png_to_jpeg_checkbox(enabled, mode):
 def print_profile_checkbox(enabled, mode):
     checkbox = QCheckBox("인쇄용 색상 프로필 제거")
     checkbox.setChecked(enabled)
-    checkbox.setToolTip("전자책 고압축에서만 적용합니다. 화면이나 인쇄 색상이 달라질 수 있습니다. "
+    checkbox.setToolTip("자동 또는 전자책 고압축에서 적용합니다. 화면이나 인쇄 색상이 달라질 수 있습니다. "
                         "제거본이 검증을 통과하지 못하면 프로필을 유지합니다.")
-    checkbox.setEnabled(mode.currentData() == "ebook")
-    mode.currentIndexChanged.connect(lambda: checkbox.setEnabled(mode.currentData() == "ebook"))
+    checkbox.setEnabled(mode.currentData() in ("auto", "ebook"))
+    mode.currentIndexChanged.connect(lambda: checkbox.setEnabled(mode.currentData() in ("auto", "ebook")))
     return checkbox
 
 
 def rasterize_vectors_checkbox(enabled, mode):
     checkbox = QCheckBox("복잡한 벡터 그림을 이미지로 변환 (288 dpi)")
     checkbox.setChecked(enabled)
-    checkbox.setToolTip("전자책 고압축에서만 적용합니다. JPEG 품질 85로 변환하고 투명도를 유지합니다. "
+    checkbox.setToolTip("자동 또는 전자책 고압축에서 적용합니다. JPEG 품질 85로 변환하고 투명도를 유지합니다. "
                         "크게 확대할 때 선이 흐려질 수 있으며 처리 시간이 늘어납니다.")
-    checkbox.setEnabled(mode.currentData() == "ebook")
-    mode.currentIndexChanged.connect(lambda: checkbox.setEnabled(mode.currentData() == "ebook"))
+    checkbox.setEnabled(mode.currentData() in ("auto", "ebook"))
+    mode.currentIndexChanged.connect(lambda: checkbox.setEnabled(mode.currentData() in ("auto", "ebook")))
     return checkbox
 
 

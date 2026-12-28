@@ -7,6 +7,7 @@ from pathlib import Path
 from time import monotonic
 
 from .core import copy_original
+from .diagnostics import CompressionError, failure
 from .profiles import DEFAULT_RASTERIZE_VECTORS, EBOOK_TIMEOUT
 
 
@@ -39,6 +40,8 @@ def failure_suffix(error: Exception) -> str:
 def original_retention_reason(event: dict) -> str:
     if "skipped_reduction" in event:
         return f"절감률 {event['skipped_reduction']:.2f}% (기준 {event['minimum_savings']}% 이하)"
+    if event.get("code") == "unsupported_feature":
+        return event.get("note") or "검증 불가"
     return "용량 변화 없음"
 
 
@@ -65,21 +68,36 @@ def worker_command():
 def _ebook_job(source, destination, channel, options):
     with channel:
         try:
-            from .ebook_pdf import compress_ebook_pdf
+            def report(done, total):
+                channel.send((done, total))
 
-            note = compress_ebook_pdf(source, destination, lambda done, total: channel.send((done, total)),
-                                      **options)
+            if source.suffix.lower() == ".epub":
+                from .epub import compress_epub
+                note = compress_epub(source, destination, "ebook", report, png_to_jpeg=options["epub_png_to_jpeg"])
+            elif source.suffix.lower() == ".azw3":
+                from .azw3 import compress_azw3
+                compress_azw3(source, destination, "recommended", report)
+                note = "recommended"
+            else:
+                from .ebook_pdf import compress_ebook_pdf
+                note = compress_ebook_pdf(source, destination, report, **options)
         except Exception as exc:
-            channel.send(str(exc) or type(exc).__name__)
+            code, stage = failure(exc)
+            channel.send({"error": str(exc) or type(exc).__name__, "code": code, "stage": stage,
+                          "attempts": getattr(exc, "attempts", ())})
         else:
             channel.send({"note": note})
 
 
-def run_ebook_worker(source, destination, progress, *, remove_print_profile, rasterize_vectors=DEFAULT_RASTERIZE_VECTORS):
+def run_ebook_worker(source, destination, progress, *, remove_print_profile=True, rasterize_vectors=DEFAULT_RASTERIZE_VECTORS,
+                     automatic=False, epub_png_to_jpeg=True):
     # Only the parent can publish a verified candidate. Native crashes leave it private.
     context = multiprocessing.get_context("spawn")
     receiver, sender = context.Pipe(duplex=False)
-    options = dict(remove_print_profile=remove_print_profile, rasterize_vectors=rasterize_vectors)
+    options = dict(remove_print_profile=remove_print_profile, rasterize_vectors=rasterize_vectors,
+                   automatic=automatic)
+    if source.suffix.lower() != ".pdf":
+        options = {"epub_png_to_jpeg": epub_png_to_jpeg}
     worker = context.Process(target=_ebook_job, args=(source, destination, sender, options))
     deadline = monotonic() + EBOOK_TIMEOUT
     with receiver, sender:
@@ -89,18 +107,20 @@ def run_ebook_worker(source, destination, progress, *, remove_print_profile, ras
             while True:
                 remaining = deadline - monotonic()
                 if remaining <= 0 or not receiver.poll(remaining):
-                    raise TimeoutError("PDF 고압축 시간이 30분을 초과해 원본을 유지합니다.")
+                    raise TimeoutError("압축 시간이 30분을 초과해 원본을 유지합니다.")
                 message = receiver.recv()
                 if isinstance(message, dict):
                     worker.join(max(0, deadline - monotonic()))
                     if worker.exitcode != 0:
-                        raise RuntimeError("PDF 고압축 엔진이 정상적으로 종료되지 않았습니다.")
+                        raise RuntimeError("압축 엔진이 정상적으로 종료되지 않았습니다.")
+                    if "error" in message:
+                        raise CompressionError(message["code"], message["error"], message["stage"], message["attempts"])
                     return message["note"]
                 if isinstance(message, str):
                     raise ValueError(message)
                 progress(*message)
         except EOFError as exc:
-            raise RuntimeError("PDF 고압축 엔진이 중단되어 원본을 유지합니다.") from exc
+            raise RuntimeError("압축 엔진이 중단되어 원본을 유지합니다.") from exc
         finally:
             if worker.is_alive():
                 worker.kill()

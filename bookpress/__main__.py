@@ -33,22 +33,22 @@ def main():
     parser.add_argument("--version", action="version", version=f"Bookpress {__version__}")
     parser.add_argument("files", type=Path, nargs="*", help=f"{formats} 파일")
     parser.add_argument("-m", "--mode", choices=PROFILES, default=DEFAULT_MODE,
-                        help="압축 방식 (기본값 ebook · PDF·EPUB 이미지 손실 압축, AZW3는 recommended)")
+                        help="압축 방식 (기본값 auto · PDF는 검증 결과에 따라 선택, EPUB은 ebook, AZW3는 recommended)")
     parser.add_argument("-o", "--output-dir", type=Path, help="압축본과 원본 사본을 모을 폴더")
     parser.add_argument("--minimum-savings", type=int, default=0, metavar="PERCENT",
                         help="이 절감률 이하에서는 원본 유지 (0~100, 기본값 0)")
     parser.add_argument("--remove-print-profile", action=argparse.BooleanOptionalAction,
                         default=DEFAULT_REMOVE_PRINT_PROFILE,
-                        help="PDF 전자책 고압축에서 검증을 통과하면 인쇄용 색상 프로필 제거 (기본값 켜짐)")
+                        help="PDF 자동 및 전자책 고압축에서 검증을 통과하면 인쇄용 색상 프로필 제거 (기본값 켜짐)")
     parser.add_argument("--rasterize-vectors", action=argparse.BooleanOptionalAction,
                         default=DEFAULT_RASTERIZE_VECTORS,
-                        help="PDF 전자책 고압축에서 복잡한 벡터 그림만 288 dpi JPEG로 변환 (기본값 꺼짐)")
+                        help="PDF 자동 및 전자책 고압축에서 복잡한 벡터 그림만 288 dpi JPEG로 변환 (기본값 꺼짐)")
     parser.add_argument("--epub-png-to-jpeg", action=argparse.BooleanOptionalAction,
                         default=DEFAULT_EPUB_PNG_TO_JPEG, help="EPUB의 불투명 PNG를 JPEG로 변환 (기본값 켜짐)")
     if sys.platform.startswith("linux"):
         parser.add_argument("--install-desktop", action="store_true",
                             help="독립 앱을 프로그램 메뉴에 등록")
-    parser.add_argument("--events", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--events", action="store_true", help="진행률과 파일별 결과를 JSON Lines로 출력")
     args = parser.parse_args()
     if not 0 <= args.minimum_savings <= 100:
         parser.error("최소 절감률은 0부터 100까지 지정해 주세요.")
@@ -71,6 +71,7 @@ def main():
         return desktop()
 
     from .core import compress
+    from .diagnostics import error_event, mode_label
     from .runtime import (BELOW_MINIMUM, UNCHANGED, failure_suffix, original_copy_event,
                           original_retention_reason, run_ebook_worker)
 
@@ -82,33 +83,36 @@ def main():
 
     failed = False
     for source in args.files:
+        fmt = source.suffix[1:].upper()
         try:
             result = compress(source, args.mode, args.output_dir, progress if args.events else None,
                               minimum_savings=args.minimum_savings, epub_png_to_jpeg=args.epub_png_to_jpeg,
                               remove_print_profile=args.remove_print_profile, rasterize_vectors=args.rasterize_vectors,
                               ebook_worker=run_ebook_worker)
         except Exception as exc:
-            event = {"error": str(exc) or type(exc).__name__}
+            event = error_event(exc, fmt, args.mode)
             event.update(original_copy_event(source, args.output_dir, failure_suffix(exc)))
         else:
-            event = dict(path=str(result.path) if result.path else None, before=result.before,
-                         after=result.after, reduction=result.reduction)
+            event = result.event(fmt, args.mode)
             if result.note:
                 event["note"] = result.note
             if result.path is None:
                 reason = UNCHANGED
                 if result.skipped_reduction is not None:
                     reason = BELOW_MINIMUM
-                    event.update(skipped_reduction=result.skipped_reduction, minimum_savings=args.minimum_savings)
+                    event["minimum_savings"] = args.minimum_savings
                 event.update(original_copy_event(source, args.output_dir, reason))
+        event["source"] = str(source.absolute())
+        if "copy_error" in event:
+            event.update(copy_code="io_error", copy_stage="original_copy")
         failed |= "error" in event or "copy_error" in event
         if args.events:
             emit(**event)
             continue
         if "error" in event:
-            print(f"{source.name} · 오류 · {event['error']}", file=sys.stderr)
+            print(f"{source.name} · 원본 유지 [{event['code']}] · {event['error']}", file=sys.stderr)
         elif event["path"]:
-            print(f"{source.name} · {event['before']:,} → {event['after']:,} B "
+            print(f"{source.name} · {mode_label(result.selected_mode)} · {event['before']:,} → {event['after']:,} B "
                   f"({event['reduction']:.1f}% 절감) · {event['path']}")
         else:
             print(f"{source.name} · 원본 유지 · {original_retention_reason(event)}")
