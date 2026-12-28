@@ -5,7 +5,7 @@ Bookpress는 PDF·EPUB·AZW3를 컴퓨터 안에서 압축하는 **독립 데스
 - **독립 앱** (Windows·Linux·macOS) — PDF·EPUB·AZW3 여러 권을 끌어다 놓고 한 번에 압축할 수 있습니다. 패키지 실행에 Calibre 설치가 필요 없습니다. [독립 앱 사용 방법](#독립-앱-사용-방법)
 - **Calibre 플러그인** (Calibre 8 이상) — 서재에서 선택한 책을 압축해 폴더에 사본을 저장하거나, 원본을 백업한 뒤 서재 파일을 바로 교체할 수 있습니다. 상단 도구 모음과 책의 우클릭 메뉴에서 실행합니다. [Calibre 설치 및 사용](#calibre-플러그인-설치-및-사용)
 
-Windows·Linux·macOS 독립 앱과 Calibre 설치용 ZIP은 [GitHub Releases](https://github.com/leechis7/Calibre-BookPress/releases)에서 받을 수 있습니다. Bookpress 소스는 [AGPL-3.0](LICENSE)이며, 배포 파일에 포함된 라이브러리의 라이선스와 소스는 [제3자 소프트웨어 안내](THIRD_PARTY_NOTICES.md)를 참고하세요.
+Windows x64·Linux x64 독립 앱과 Calibre 설치용 ZIP은 [GitHub Releases](https://github.com/leechis7/Calibre-BookPress/releases)에서 받을 수 있습니다. v0.9.0부터 macOS 독립 앱은 [소스에서 직접 빌드](#linux-또는-macos에서-독립-앱-빌드)할 수 있습니다. Bookpress 소스는 [AGPL-3.0](LICENSE)이며, 배포 파일에 포함된 라이브러리의 라이선스와 소스는 [제3자 소프트웨어 안내](THIRD_PARTY_NOTICES.md)를 참고하세요.
 
 ## 독립 앱 사용 방법
 
@@ -107,18 +107,17 @@ Linux 실행 스크립트는 프로젝트의 가상 환경, 기본 Python, mise�
 ### GitHub Actions
 
 **Actions → Build Bookpress Artifacts → Run workflow**를 실행하면 두 빌드가 각각 검증을 거쳐 실행 결과의 **Artifacts**에 올라옵니다.
-Calibre 설치용 ZIP만 필요하면 **Build only the Calibre plugin**을 선택합니다.
+Calibre 설치용 ZIP만 필요하면 **Build only the Calibre plugin**을 선택합니다. 플러그인은 Linux x64에서 빌드와 설치를 검증합니다. Windows x64에서는 **Verify a published Calibre ZIP**에 빌드 실행 번호를 입력해 같은 ZIP을 검증합니다.
 
 | 아티팩트 | 사용 방법 | 지원 형식 |
 |---|---|---|
-| `Bookpress-Standalone-vX.Y.Z` | 운영체제에 맞는 Windows x64, Linux x64, macOS Apple Silicon 또는 macOS Intel 패키지를 풀어서 실행 | PDF, EPUB, AZW3 |
+| `Bookpress-Standalone-vX.Y.Z` | Windows x64 또는 Linux x64 패키지를 풀어서 실행 | PDF, EPUB, AZW3 |
 | `Bookpress-Calibre-vX.Y.Z` | 다운로드한 아티팩트를 풀고 그 안의 `Bookpress-Calibre-vX.Y.Z.zip`을 Calibre에 설치 | PDF, EPUB, AZW3 |
 
 두 빌드 모두 `bookpress/__init__.py`의 버전을 파일명에 사용합니다. 독립 앱에는 플랫폼별 SHA-256 확인 파일이 포함됩니다. `vX.Y.Z` 태그로 빌드할 때는 소스의 버전과 태그를 일치시킵니다. 테스트 빌드의 Actions 결과는 최대 30일 보관합니다. 정식 릴리스를 공개하고 다운로드를 검증한 뒤 해당 빌드의 Actions 아티팩트를 삭제합니다.
 
 - **Windows**는 `Bookpress.exe`를 엽니다.
 - **Linux**는 `Bookpress-Linux-x64-vX.Y.Z.tar.gz`를 풀고 `./Bookpress`를 실행합니다. 프로그램 메뉴와 작업표시줄에서 Bookpress 아이콘을 사용하려면 압축을 푼 폴더에서 `./Bookpress --install-desktop`을 한 번 실행합니다. 실행 파일을 옮긴 후에는 새 위치에서 다시 등록합니다. Ubuntu 24.04 기반 데스크톱 환경에서 빌드하며 Qt용 시스템 라이브러리가 필요합니다.
-- **macOS**는 CPU에 맞는 묶음을 풀고 `Bookpress.app`을 엽니다. 빌드에는 Apple 공증이 포함되지 않습니다.
 
 ### Calibre 플러그인 직접 빌드
 

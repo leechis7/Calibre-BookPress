@@ -14,15 +14,8 @@ permissions:
 
 jobs:
   verify:
-    name: Calibre (${{ matrix.platform }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {runner: windows-2022, platform: Windows-x64}
-          - {runner: macos-15, platform: macOS-arm64}
-          - {runner: macos-15-intel, platform: macOS-x64}
-    runs-on: ${{ matrix.runner }}
+    name: Calibre (Windows-x64)
+    runs-on: windows-2022
     timeout-minutes: 12
     env:
       QT_QPA_PLATFORM: offscreen
@@ -38,7 +31,6 @@ jobs:
           run-id: ${{ inputs.build_run }}
           github-token: ${{ github.token }}
       - name: Install the released plugin and compress on Windows
-        if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $plugins = @(Get-ChildItem -LiteralPath plugin -Filter 'Bookpress-Calibre*.zip' -File)
@@ -68,31 +60,3 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $debug -e scripts/smoke_calibre_plugin.py
           exit $LASTEXITCODE
-      - name: Install the released plugin and compress on macOS
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          plugins=(plugin/Bookpress-Calibre*.zip)
-          if (( ${#plugins[@]} != 1 )) || [[ ! -f "${plugins[0]}" ]]; then
-            echo 'Expected one Bookpress plugin ZIP' >&2
-            exit 1
-          fi
-          plugin_zip="${plugins[0]}"
-          dmg="$RUNNER_TEMP/calibre.dmg"
-          mount="$RUNNER_TEMP/calibre-mount"
-          asset="calibre-$CALIBRE_VERSION.dmg"
-          curl --fail --silent --show-error --location --connect-timeout 15 --max-time 300 \
-            "https://github.com/kovidgoyal/calibre/releases/download/v$CALIBRE_VERSION/$asset" --output "$dmg" ||
-          curl --fail --silent --show-error --location --retry 3 \
-            "https://download.calibre-ebook.com/$CALIBRE_VERSION/$asset" --output "$dmg"
-          mkdir "$mount"
-          hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$dmg"
-          trap 'hdiutil detach "$mount"' EXIT
-          ditto "$mount/calibre.app" "$RUNNER_TEMP/calibre.app"
-          calibre="$RUNNER_TEMP/calibre.app/Contents/MacOS"
-          export CALIBRE_CONFIG_DIRECTORY="$RUNNER_TEMP/calibre-config"
-          export CALIBRE_CACHE_DIRECTORY="$RUNNER_TEMP/calibre-cache"
-          shasum -a 256 "$plugin_zip"
-          "$calibre/calibre-customize" -a "$plugin_zip"
-          "$calibre/calibre-debug" --version
-          "$calibre/calibre-debug" -e scripts/smoke_calibre_plugin.py

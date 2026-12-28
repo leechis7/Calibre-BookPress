@@ -41,8 +41,6 @@ jobs:
         include:
           - {runner: windows-2022, target: Windows-x64, arch: x64}
           - {runner: ubuntu-24.04, target: Linux-x64, arch: x64}
-          - {runner: macos-15, target: macOS-arm64, arch: arm64}
-          - {runner: macos-15-intel, target: macOS-x64, arch: x64}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     steps:
