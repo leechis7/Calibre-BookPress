@@ -9,6 +9,11 @@ from . import AUTHOR, SUPPORTED_FORMATS, __version__
 
 PROJECT_URL = "https://github.com/leechis7/Calibre-BookPress"
 RELEASE_HISTORY = (
+    ("0.8.0", (
+        "PDF·EPUB의 기본 방식을 전자책 고압축으로 변경했습니다. AZW3는 권장 압축을 사용하며 기존에 저장한 설정은 유지됩니다.",
+        "PDF의 인쇄용 색상 프로필 제거를 설정할 수 있습니다. 표지의 일부 색상 차이를 허용하고 모든 페이지를 검증합니다.",
+        "Calibre에서 전자책 고압축 PDF를 교체할 때 원본 백업과 저장본의 SHA-256을 확인합니다.",
+    )),
     ("0.7.2", (
         "독립 앱의 창과 운영체제 실행 아이콘에 Bookpress 로고를 적용했습니다.",
         "독립 앱 설정에 최소 절감률을 추가했습니다. 기본값은 10%이며 기준 이하이면 원본을 유지합니다.",
