@@ -1,10 +1,13 @@
 """Launch compression workers in both Python and packaged applications."""
 
+import multiprocessing
 import os
 import sys
 from pathlib import Path
+from time import monotonic
 
 from .core import copy_original
+from .profiles import EBOOK_TIMEOUT
 
 
 UNCHANGED = "원본유지-용량감소없음"
@@ -13,6 +16,8 @@ WORKER_FAILED = "압축실패-엔진오류"
 
 
 def failure_suffix(error: Exception) -> str:
+    if isinstance(error, TimeoutError):
+        return "압축실패-시간초과"
     if isinstance(error, OSError):
         return "압축실패-입출력오류"
     message = str(error)
@@ -55,3 +60,48 @@ def worker_command():
         # Workers need stdout for the JSON progress protocol.
         python = str(Path(python).with_name("python.exe"))
     return python, ["-m", "bookpress"]
+
+
+def _ebook_job(source, destination, channel, remove_print_profile):
+    with channel:
+        try:
+            from .ebook_pdf import compress_ebook_pdf
+
+            note = compress_ebook_pdf(source, destination, lambda done, total: channel.send((done, total)),
+                                      remove_print_profile=remove_print_profile)
+        except Exception as exc:
+            channel.send(str(exc) or type(exc).__name__)
+        else:
+            channel.send({"note": note})
+
+
+def run_ebook_worker(source, destination, progress, *, remove_print_profile):
+    # Only the parent can publish a verified candidate. Native crashes leave it private.
+    context = multiprocessing.get_context("spawn")
+    receiver, sender = context.Pipe(duplex=False)
+    worker = context.Process(target=_ebook_job, args=(source, destination, sender, remove_print_profile))
+    deadline = monotonic() + EBOOK_TIMEOUT
+    with receiver, sender:
+        worker.start()
+        sender.close()
+        try:
+            while True:
+                remaining = deadline - monotonic()
+                if remaining <= 0 or not receiver.poll(remaining):
+                    raise TimeoutError("PDF 고압축 시간이 30분을 초과해 원본을 유지합니다.")
+                message = receiver.recv()
+                if isinstance(message, dict):
+                    worker.join(max(0, deadline - monotonic()))
+                    if worker.exitcode != 0:
+                        raise RuntimeError("PDF 고압축 엔진이 정상적으로 종료되지 않았습니다.")
+                    return message["note"]
+                if isinstance(message, str):
+                    raise ValueError(message)
+                progress(*message)
+        except EOFError as exc:
+            raise RuntimeError("PDF 고압축 엔진이 중단되어 원본을 유지합니다.") from exc
+        finally:
+            if worker.is_alive():
+                worker.kill()
+            worker.join()
+            worker.close()

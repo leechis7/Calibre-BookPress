@@ -86,7 +86,12 @@ def check_information(window):
 
 def check_settings(path, target):
     def edit(dialog):
+        assert dialog.mode.currentData() == "ebook"
+        assert dialog.remove_print_profile.isChecked() and dialog.remove_print_profile.isEnabled()
+        assert dialog.epub_png_to_jpeg.isEnabled()
+        dialog.remove_print_profile.setChecked(False)
         dialog.mode.setCurrentIndex(dialog.mode.findData("light"))
+        assert not dialog.remove_print_profile.isEnabled()
         assert dialog.minimum.value() == 10
         dialog.minimum.setValue(23)
         dialog.folder.field.setText(str(target))
@@ -97,6 +102,8 @@ def check_settings(path, target):
         with patch.object(DefaultsDialog, "exec", edit):
             window.settings_button.click()
         assert window.mode == "light" and window.output_dir == target
+        window.modes["ebook"].click()
+        assert window.mode == "ebook" and "손실" in window.info.text()
         window.modes["extreme"].click()
         window.reset_folder()
         assert window.mode == "extreme" and window.output_dir is None
@@ -105,6 +112,7 @@ def check_settings(path, target):
 
     restored = Window(QSettings(str(path), QSettings.Format.IniFormat))
     try:
+        assert not restored.remove_print_profile
         assert restored.mode == "light" and restored.output_dir == target
         assert restored.minimum_savings == 23 and "23%" in restored.status.text()
     finally:
@@ -144,6 +152,14 @@ def main():
                 assert event["path"] and Path(event["path"]).is_file(), event
                 assert Path(event["path"]).suffix == source.suffix, event
                 assert 0 < event["after"] < event["before"], event
+        result = subprocess.run(
+            [str(executable), "--events", "-o", str(folder / "defaults"), *map(str, inputs)],
+            cwd=temporary, capture_output=True, timeout=120, check=True,
+        )
+        completed = [json.loads(line) for line in result.stdout.splitlines() if b'"path"' in line]
+        for event, suffix in zip(completed, ("_ebook", "_ebook", "_recommended"), strict=True):
+            output = Path(event["path"])
+            assert output.is_file() and output.stem.endswith(suffix), event
         bad = folder / "broken.pdf"
         bad.write_bytes(b"broken")
         result = subprocess.run(
@@ -184,6 +200,7 @@ def main():
             sys, "executable", str(executable)
         ):
             window = Window(QSettings(str(folder / "default.ini"), QSettings.Format.IniFormat))
+            assert window.mode == "ebook"
             window.add_files([str(path) for path in inputs])
             try:
                 with patch("bookpress.gui.Window", return_value=window), patch.object(app, "exec", return_value=0):

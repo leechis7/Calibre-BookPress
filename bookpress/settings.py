@@ -8,7 +8,7 @@ from .profiles import PROFILES
 def mode_picker(selected):
     picker = QComboBox()
     for mode, profile in PROFILES.items():
-        picker.addItem(profile.label, mode)
+        picker.addItem(profile.label + (f" ({profile.caption} · AZW3 권장)" if mode == "ebook" else ""), mode)
     picker.setCurrentIndex(picker.findData(selected))
     return picker
 
@@ -19,6 +19,16 @@ def png_to_jpeg_checkbox(enabled, mode):
     checkbox.setToolTip("EPUB에서 변환 후 용량이 줄어드는 불투명 이미지에 적용합니다. 무손실 압축에서는 PNG를 유지합니다.")
     checkbox.setEnabled(mode.currentData() != "lossless")
     mode.currentIndexChanged.connect(lambda: checkbox.setEnabled(mode.currentData() != "lossless"))
+    return checkbox
+
+
+def print_profile_checkbox(enabled, mode):
+    checkbox = QCheckBox("인쇄용 색상 프로필 제거")
+    checkbox.setChecked(enabled)
+    checkbox.setToolTip("전자책 고압축에서만 적용합니다. 화면이나 인쇄 색상이 달라질 수 있습니다. "
+                        "제거본이 검증을 통과하지 못하면 프로필을 유지합니다.")
+    checkbox.setEnabled(mode.currentData() == "ebook")
+    mode.currentIndexChanged.connect(lambda: checkbox.setEnabled(mode.currentData() == "ebook"))
     return checkbox
 
 

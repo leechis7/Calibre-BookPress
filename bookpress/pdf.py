@@ -25,6 +25,7 @@ _RENDER_EDGE = 640
 # Measure differences in RGB sample levels. Small variations are expected with lossy JPEG.
 _MAX_MEAN_DIFFERENCE = 8
 _MAX_TILE_DIFFERENCE = 28
+_MAX_COVER_COLOR_DIFFERENCE = 48
 
 
 class InvalidPDFResult(ValueError):
@@ -51,9 +52,9 @@ def _check_source(doc: pymupdf.Document) -> None:
         raise ValueError("전자 서명 보호를 위해 서명된 PDF는 건너뜁니다.")
 
 
-def _can_verify(doc: pymupdf.Document) -> bool:
+def _can_verify(doc: pymupdf.Document, *, catalog_keys=_UNVERIFIED_CATALOG_KEYS) -> bool:
     catalog = doc.pdf_catalog()
-    if doc.embfile_count() or any(doc.xref_get_key(catalog, key)[0] != "null" for key in _UNVERIFIED_CATALOG_KEYS):
+    if doc.embfile_count() or any(doc.xref_get_key(catalog, key)[0] != "null" for key in catalog_keys):
         return False
     for page in doc:
         if doc.xref_get_key(page.xref, "AA")[0] != "null" or doc.xref_get_key(page.xref, "AF")[0] != "null":
@@ -108,11 +109,24 @@ def _page_images(page, lossy):
              image.get("has-mask"), image["digest"]) for image in images]
 
 
-def _same_render(before, after, lossy):
+def _looks_like_cover(page):
+    if page.number != 0 or page.parent.page_count < 2 or len(page.get_text().strip()) > 400:
+        return False
+    # Use a grid so overlapping artwork and tiles outside the page don't inflate coverage.
+    boxes = [pymupdf.Rect(item["bbox"]) * page.rotation_matrix for item in page.get_image_info()]
+    width, height = page.rect.width, page.rect.height
+    covered = sum(
+        any((width * (x + 0.5) / 8, height * (y + 0.5) / 8) in box for box in boxes)
+        for x in range(8) for y in range(8)
+    )
+    return covered >= 32
+
+
+def _same_render(before, after, lossy, *, high_resolution=False, cover=False):
     edge = max(before.rect.width, before.rect.height)
     if edge <= 0:
         return False
-    scale = min(1, _RENDER_EDGE / edge)
+    scale = min(2, 2400 / edge) if high_resolution else min(1, _RENDER_EDGE / edge)
     matrix = pymupdf.Matrix(scale, scale)
     original = before.get_pixmap(matrix=matrix, colorspace=pymupdf.csRGB)
     compressed = after.get_pixmap(matrix=matrix, colorspace=pymupdf.csRGB)
@@ -124,16 +138,25 @@ def _same_render(before, after, lossy):
     if not lossy:
         return False
     size = (original.width, original.height)
-    difference = ImageChops.difference(Image.frombytes("RGB", size, original_samples),
-                                      Image.frombytes("RGB", size, compressed_samples))
+    source = Image.frombytes("RGB", size, original_samples)
+    result = Image.frombytes("RGB", size, compressed_samples)
+    difference = ImageChops.difference(source, result)
     if max(ImageStat.Stat(difference).mean) > _MAX_MEAN_DIFFERENCE:
         return False
     # Regional means catch a blank image or missing region on an otherwise unchanged page.
-    tiles = difference.resize((max(1, (size[0] + 15) // 16), max(1, (size[1] + 15) // 16)), Image.Resampling.BOX)
-    return max(high for _, high in tiles.getextrema()) <= _MAX_TILE_DIFFERENCE
+    grid = tuple((side + 15) // 16 for side in size)
+    tiles = difference.resize(grid, Image.Resampling.BOX)
+    peak = max(high for _, high in tiles.getextrema())
+    if peak <= _MAX_TILE_DIFFERENCE:
+        return True
+    if not cover or peak > _MAX_COVER_COLOR_DIFFERENCE:
+        return False
+    # Allow a local hue shift on the cover while retaining the original brightness limit.
+    luminance = ImageChops.difference(source.convert("L"), result.convert("L"))
+    return luminance.resize(grid, Image.Resampling.BOX).getextrema()[1] <= _MAX_TILE_DIFFERENCE
 
 
-def _verify_page(before, after, lossy):
+def _verify_page(before, after, lossy, *, cover=False):
     if before.rotation != after.rotation or any(getattr(before, box) != getattr(after, box) for box in _PAGE_BOXES):
         raise InvalidPDFResult("PDF 페이지 크기 또는 방향이 달라졌습니다.")
     if before.get_texttrace() != after.get_texttrace() or before.get_drawings(extended=True) != after.get_drawings(extended=True):
@@ -143,18 +166,26 @@ def _verify_page(before, after, lossy):
     if ([_stable_link(link) for link in before.get_links()] != [_stable_link(link) for link in after.get_links()]
             or _annotation_content(before) != _annotation_content(after)):
         raise InvalidPDFResult("PDF 페이지의 링크 또는 주석이 달라졌습니다.")
-    if _page_images(before, lossy) != _page_images(after, lossy) or not _same_render(before, after, lossy):
+    if _page_images(before, lossy) != _page_images(after, lossy) or not _same_render(before, after, lossy, cover=cover):
         raise InvalidPDFResult("PDF 페이지의 이미지 배치 또는 렌더링을 확인할 수 없습니다.")
 
 
-def _verify_result(source, destination, lossy, page_verified):
+def _verify_result(source, destination, lossy, page_verified, *, ebook_check=None):
     with pymupdf.open(destination) as result:
         if not result.is_pdf or result.page_count != source.page_count or result.is_repaired:
             raise InvalidPDFResult("압축한 PDF의 구조 또는 페이지 수를 확인할 수 없습니다.")
         if _navigation(source) != _navigation(result) or _book_metadata(source) != _book_metadata(result):
             raise InvalidPDFResult("압축한 PDF의 목차, 페이지 번호 또는 메타데이터가 달라졌습니다.")
+        if ebook_check is not None:
+            ebook_check(source, result)
         for index in range(source.page_count):
-            _verify_page(source[index], result[index], lossy)
+            before, after = source[index], result[index]
+            cover = ebook_check is not None and _looks_like_cover(before)
+            _verify_page(before, after, lossy, cover=cover)
+            if ebook_check is not None:
+                if (before.xref != after.xref or before.get_text() != after.get_text()
+                        or not _same_render(before, after, True, high_resolution=True, cover=cover)):
+                    raise InvalidPDFResult(f"PDF {index + 1}쪽의 순서, 본문 또는 고해상도 렌더링이 달라졌습니다.")
             page_verified(index + 1)
         if result.is_repaired:
             raise InvalidPDFResult("압축한 PDF를 읽는 중 구조 복구가 필요했습니다.")

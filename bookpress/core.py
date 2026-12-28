@@ -11,7 +11,7 @@ from stat import S_ISREG
 from tempfile import TemporaryDirectory
 
 from . import SUPPORTED_FORMATS
-from .profiles import DEFAULT_EPUB_PNG_TO_JPEG, DEFAULT_MODE, PROFILES
+from .profiles import DEFAULT_EPUB_PNG_TO_JPEG, DEFAULT_REMOVE_PRINT_PROFILE, DEFAULT_MODE, PROFILES, mode_for_format
 
 
 @dataclass(frozen=True)
@@ -20,6 +20,7 @@ class Result:
     before: int
     after: int
     skipped_reduction: float | None = None
+    note: str | None = None
 
     @property
     def reduction(self) -> float:
@@ -86,6 +87,8 @@ def compress(
     *,
     minimum_savings: int = 0,
     epub_png_to_jpeg: bool = DEFAULT_EPUB_PNG_TO_JPEG,
+    remove_print_profile: bool = DEFAULT_REMOVE_PRINT_PROFILE,
+    ebook_worker: Callable | None = None,
 ) -> Result:
     source = Path(source).expanduser().absolute()
     if mode not in PROFILES:
@@ -93,7 +96,15 @@ def compress(
     if type(minimum_savings) is not int or not 0 <= minimum_savings <= 100:
         raise ValueError("최소 절감률은 0부터 100까지의 정수로 지정해 주세요.")
     extension = source.suffix.lower()
-    if extension == ".pdf":
+    mode = mode_for_format(mode, extension[1:].upper())
+    ebook_pdf = extension == ".pdf" and mode == "ebook"
+    if ebook_pdf:
+        if ebook_worker is None:
+            from .ebook_pdf import compress_ebook_pdf
+
+            ebook_worker = compress_ebook_pdf
+        engine = partial(ebook_worker, remove_print_profile=remove_print_profile)
+    elif extension == ".pdf":
         from .pdf import compress_pdf
 
         engine = compress_pdf
@@ -116,7 +127,13 @@ def compress(
     directory.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix=".bookpress-", dir=directory) as scratch:
         temp = Path(scratch) / ("book" + extension)
-        written = engine(source, temp, mode, progress or (lambda done, total: None))
+        report = progress or (lambda done, total: None)
+        note = None
+        if ebook_pdf:
+            note = engine(source, temp, report)
+            written = True
+        else:
+            written = engine(source, temp, mode, report)
         if not _same_version(original, source.stat()):
             raise ValueError("압축 중 원본이 변경되었습니다. 다시 시도해 주세요.")
         if written is False:
@@ -130,4 +147,4 @@ def compress(
         if savings <= minimum_savings * original.st_size:
             return Result(None, original.st_size, original.st_size, savings / original.st_size)
         target = _publish_numbered(temp, directory, source, mode)
-        return Result(target, original.st_size, after)
+        return Result(target, original.st_size, after, note=note)

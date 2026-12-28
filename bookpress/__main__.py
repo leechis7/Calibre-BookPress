@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 from . import SUPPORTED_FORMATS, __version__
-from .profiles import DEFAULT_EPUB_PNG_TO_JPEG, DEFAULT_MODE, PROFILES
+from .profiles import DEFAULT_EPUB_PNG_TO_JPEG, DEFAULT_REMOVE_PRINT_PROFILE, DEFAULT_MODE, PROFILES
 
 
 def desktop():
@@ -30,10 +30,13 @@ def main():
     parser.add_argument("--version", action="version", version=f"Bookpress {__version__}")
     parser.add_argument("files", type=Path, nargs="*", help=f"{formats} 파일")
     parser.add_argument("-m", "--mode", choices=PROFILES, default=DEFAULT_MODE,
-                        help="압축 방식 (기본값 recommended)")
+                        help="압축 방식 (기본값 ebook · PDF·EPUB 이미지 손실 압축, AZW3는 recommended)")
     parser.add_argument("-o", "--output-dir", type=Path, help="압축본과 원본 사본을 모을 폴더")
     parser.add_argument("--minimum-savings", type=int, default=0, metavar="PERCENT",
                         help="이 절감률 이하에서는 원본 유지 (0~100, 기본값 0)")
+    parser.add_argument("--remove-print-profile", action=argparse.BooleanOptionalAction,
+                        default=DEFAULT_REMOVE_PRINT_PROFILE,
+                        help="PDF 전자책 고압축에서 검증을 통과하면 인쇄용 색상 프로필 제거 (기본값 켜짐)")
     parser.add_argument("--epub-png-to-jpeg", action=argparse.BooleanOptionalAction,
                         default=DEFAULT_EPUB_PNG_TO_JPEG, help="EPUB의 불투명 PNG를 JPEG로 변환 (기본값 켜짐)")
     if sys.platform.startswith("linux"):
@@ -62,7 +65,8 @@ def main():
         return desktop()
 
     from .core import compress
-    from .runtime import BELOW_MINIMUM, UNCHANGED, failure_suffix, original_copy_event, original_retention_reason
+    from .runtime import (BELOW_MINIMUM, UNCHANGED, failure_suffix, original_copy_event,
+                          original_retention_reason, run_ebook_worker)
 
     def emit(**event):
         print(json.dumps(event), flush=True)
@@ -74,13 +78,16 @@ def main():
     for source in args.files:
         try:
             result = compress(source, args.mode, args.output_dir, progress if args.events else None,
-                              minimum_savings=args.minimum_savings, epub_png_to_jpeg=args.epub_png_to_jpeg)
+                              minimum_savings=args.minimum_savings, epub_png_to_jpeg=args.epub_png_to_jpeg,
+                              remove_print_profile=args.remove_print_profile, ebook_worker=run_ebook_worker)
         except Exception as exc:
             event = {"error": str(exc) or type(exc).__name__}
             event.update(original_copy_event(source, args.output_dir, failure_suffix(exc)))
         else:
             event = dict(path=str(result.path) if result.path else None, before=result.before,
                          after=result.after, reduction=result.reduction)
+            if result.note:
+                event["note"] = result.note
             if result.path is None:
                 reason = UNCHANGED
                 if result.skipped_reduction is not None:
@@ -98,6 +105,8 @@ def main():
                   f"({event['reduction']:.1f}% 절감) · {event['path']}")
         else:
             print(f"{source.name} · 원본 유지 · {original_retention_reason(event)}")
+        if "note" in event:
+            print(f"{source.name} · {event['note']}")
         if "original_copy" in event:
             print(f"{source.name} · 원본 사본 저장 · {event['original_copy']}")
         if "copy_error" in event:

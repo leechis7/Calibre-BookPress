@@ -18,17 +18,23 @@ if __package__ == "bookpress":
     from . import SUPPORTED_FORMATS, __version__
     from .about import add_information_actions
     from .desktop import APP_ICON, DESKTOP_ID
-    from .profiles import DEFAULT_EPUB_PNG_TO_JPEG, DEFAULT_MINIMUM_SAVINGS, DEFAULT_MODE, PROFILES
+    from .profiles import (
+        DEFAULT_EPUB_PNG_TO_JPEG, DEFAULT_MINIMUM_SAVINGS, DEFAULT_MODE, DEFAULT_REMOVE_PRINT_PROFILE,
+        PROFILES, mode_for_format,
+    )
     from .runtime import WORKER_FAILED, original_copy_event, original_retention_reason, worker_command
-    from .settings import FolderPicker, mode_picker, png_to_jpeg_checkbox
+    from .settings import FolderPicker, mode_picker, png_to_jpeg_checkbox, print_profile_checkbox
 else:  # Calibre's bundled Qt is also usable without installing PyQt6.
     sys.path.insert(0, str(ROOT))
     from bookpress import SUPPORTED_FORMATS, __version__
     from bookpress.about import add_information_actions
     from bookpress.desktop import APP_ICON, DESKTOP_ID
-    from bookpress.profiles import DEFAULT_EPUB_PNG_TO_JPEG, DEFAULT_MINIMUM_SAVINGS, DEFAULT_MODE, PROFILES
+    from bookpress.profiles import (
+        DEFAULT_EPUB_PNG_TO_JPEG, DEFAULT_MINIMUM_SAVINGS, DEFAULT_MODE, DEFAULT_REMOVE_PRINT_PROFILE,
+        PROFILES, mode_for_format,
+    )
     from bookpress.runtime import WORKER_FAILED, original_copy_event, original_retention_reason, worker_command
-    from bookpress.settings import FolderPicker, mode_picker, png_to_jpeg_checkbox
+    from bookpress.settings import FolderPicker, mode_picker, png_to_jpeg_checkbox, print_profile_checkbox
 
 BOOK_EXTENSIONS = tuple(f".{fmt.lower()}" for fmt in SUPPORTED_FORMATS)
 BOOK_FILTER = " ".join(f"*{name}" for ext in BOOK_EXTENSIONS for name in (ext, ext.upper()))
@@ -143,6 +149,7 @@ class ModeButton(QPushButton):
         self.setCheckable(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setMinimumSize(146, 85)
+        self.setToolTip(f"{self.profile.label} · {self.profile.caption}")
 
     def paintEvent(self, event):
         p = QPainter(self)
@@ -174,7 +181,7 @@ class ModeButton(QPushButton):
 
 
 class DefaultsDialog(QDialog):
-    def __init__(self, parent, mode, folder, epub_png_to_jpeg, minimum_savings):
+    def __init__(self, parent, mode, folder, epub_png_to_jpeg, minimum_savings, remove_print_profile):
         super().__init__(parent)
         self.setWindowTitle("Bookpress 설정")
         self.resize(580, 205)
@@ -186,9 +193,11 @@ class DefaultsDialog(QDialog):
         self.minimum.setValue(minimum_savings)
         self.minimum.setToolTip("실제 절감률이 이 값을 초과할 때 압축본을 저장합니다.")
         self.epub_png_to_jpeg = png_to_jpeg_checkbox(epub_png_to_jpeg, self.mode)
+        self.remove_print_profile = print_profile_checkbox(remove_print_profile, self.mode)
         self.folder = FolderPicker(folder, "각 원본 파일과 같은 폴더", allow_clear=True)
         form.addRow("기본 압축 방식", self.mode)
         form.addRow("최소 절감률", self.minimum)
+        form.addRow("PDF 전자책 고압축", self.remove_print_profile)
         form.addRow("EPUB 이미지", self.epub_png_to_jpeg)
         form.addRow("기본 저장 위치", self.folder)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
@@ -207,7 +216,7 @@ class Window(QWidget):
         self.setWindowTitle(f"Bookpress v{__version__} · 전자책 압축")
         self.setObjectName("window")
         self.setAcceptDrops(True)
-        self.resize(794, 660)
+        self.resize(870, 660)
         self.setMinimumSize(734, 625)
         self.books = []
         self.preferences = preferences if preferences is not None else QSettings("Bookpress", "Bookpress")
@@ -352,18 +361,21 @@ class Window(QWidget):
 
     def apply_defaults(self):
         self.minimum_savings = self.saved_minimum_savings()
+        self.remove_print_profile = self.preferences.value(
+            "compression/remove_print_profile", DEFAULT_REMOVE_PRINT_PROFILE, type=bool)
         self.modes[self.saved_mode()].setChecked(True)
         self.update_mode()
         self.set_output_folder(self.saved_folder())
 
     def edit_settings(self):
         dialog = DefaultsDialog(self, self.saved_mode(), self.saved_folder(),
-                                self.saved_epub_png_to_jpeg(), self.minimum_savings)
+                                self.saved_epub_png_to_jpeg(), self.minimum_savings, self.remove_print_profile)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         self.preferences.setValue("compression/mode", dialog.mode.currentData())
         self.preferences.setValue("compression/minimum_savings", dialog.minimum.value())
         self.preferences.setValue("compression/epub_png_to_jpeg", dialog.epub_png_to_jpeg.isChecked())
+        self.preferences.setValue("compression/remove_print_profile", dialog.remove_print_profile.isChecked())
         self.preferences.setValue("compression/folder", dialog.folder.path())
         self.preferences.sync()
         self.apply_defaults()
@@ -371,6 +383,10 @@ class Window(QWidget):
     def update_mode(self):
         self.mode = next(key for key, btn in self.modes.items() if btn.isChecked())
         profile = PROFILES[self.mode]
+        if self.mode == "ebook":
+            choice = "제거 시도" if self.remove_print_profile else "유지"
+            self.info.setText(f"PDF {profile.dpi} dpi · 인쇄 프로필 {choice} · EPUB 손실 압축 · AZW3 권장 압축")
+            return
         self.info.setText(
             f"PDF 목표 {profile.dpi} dpi   ·   AZW3 이미지 긴 변 {profile.long_edge:,} px"
             + ("   ·   EPUB PNG → JPEG" if self.saved_epub_png_to_jpeg() else "")
@@ -507,14 +523,18 @@ class Window(QWidget):
             self.open_folder.setVisible(bool(self.saved or self.copied))
             self.set_busy(False)
             return
-        self.status.setText(f"{self.index + 1} / {len(self.books)}권  ·  {PROFILES[self.mode].label} 중")
+        fmt = self.books[self.index].suffix[1:].upper()
+        mode = mode_for_format(self.mode, fmt)
+        self.status.setText(f"{self.index + 1} / {len(self.books)}권  ·  {PROFILES[mode].label} 중")
         self.row = self.table.topLevelItem(self.index)
         self.table.scrollToItem(self.row)
         self.row.setText(3, "압축 중")
         self.result = {}
         program, args = worker_command()
-        args.extend(["--events", "--mode", self.mode, "--minimum-savings", str(self.minimum_savings)])
-        if self.books[self.index].suffix.lower() == ".epub" and not self.saved_epub_png_to_jpeg():
+        args.extend(["--events", "--mode", mode, "--minimum-savings", str(self.minimum_savings)])
+        if fmt == "PDF" and mode == "ebook" and not self.remove_print_profile:
+            args.append("--no-remove-print-profile")
+        if fmt == "EPUB" and not self.saved_epub_png_to_jpeg():
             args.append("--no-epub-png-to-jpeg")
         if self.output_dir:
             args.extend(["-o", str(self.output_dir)])
@@ -578,7 +598,8 @@ class Window(QWidget):
             self.errors += 1
         elif result.get("path"):
             self.row.setText(3, f"{result['reduction']:.1f}% 절감")
-            self.row.setToolTip(3, path + "\n두 번 클릭하면 파일을 엽니다.")
+            note = result.get("note")
+            self.row.setToolTip(3, (note + "\n" if note else "") + path + "\n두 번 클릭하면 파일을 엽니다.")
             self.row.setForeground(3, QColor(TEAL))
             self.saved += 1
             self.savings += result["before"] - result["after"]

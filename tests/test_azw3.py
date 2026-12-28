@@ -31,6 +31,12 @@ class Azw3Tests(unittest.TestCase):
         self.original = FIXTURE.read_bytes()
         self.offsets, self.identities, self.records = unpack_book(self.original)
 
+    def test_default_uses_recommended_settings(self):
+        self.source.write_bytes(self.original)
+        result = compress(self.source)
+        self.assertEqual(result.path.name, "한글 책_recommended.AZW3")
+        self.assertEqual(result.path.read_bytes(), compress(self.source, "recommended").path.read_bytes())
+
     def test_lossy_modes_preserve_all_other_records(self):
         self.source.write_bytes(self.original)
         for mode in ("light", "recommended", "extreme"):

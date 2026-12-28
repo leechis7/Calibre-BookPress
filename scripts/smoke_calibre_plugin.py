@@ -142,6 +142,12 @@ def check_settings(ui, action, jobs, root):
 
     def edit(dialog):
         check(not dialog.save_button.isEnabled(), "A folder is required for the default setting")
+        if hasattr(dialog, "remove_print_profile"):
+            setting = dialog.remove_print_profile
+            check(dialog.mode.currentData() == "ebook", "Wrong default compression mode")
+            check(setting.isChecked() and setting.isEnabled(), "Wrong default profile setting")
+            check(dialog.epub_png_to_jpeg.isEnabled(), "EPUB conversion disabled in ebook mode")
+            setting.setChecked(False)
         dialog.mode.setCurrentIndex(dialog.mode.findData("light"))
         dialog.minimum.setValue(23)
         if has_cpu_priority:
@@ -155,6 +161,8 @@ def check_settings(ui, action, jobs, root):
     with patch.object(ui.SettingsDialog, "exec", edit):
         menu_action.trigger()
     priority = {"cpu_priority": "normal"} if has_cpu_priority else {}
+    if hasattr(CompressionSettings, "remove_print_profile"):
+        priority["remove_print_profile"] = False
     expected = CompressionSettings(mode="light", minimum_savings=23, backup_folder=str(folder), **priority)
     check(ui.load_settings() == expected, "Settings were not persisted")
 
@@ -171,7 +179,9 @@ def check_settings(ui, action, jobs, root):
         check(jobs[-1].kwargs["cpu_priority"] == "normal", "The queued job did not receive the saved CPU priority")
         config = ui.JSONConfig("plugins/bookpress")
         saved = config["compression"]
-        legacy = {key: value for key, value in saved.items() if key != "cpu_priority"}
+        if hasattr(CompressionSettings, "remove_print_profile"):
+            check(jobs[-1].kwargs["remove_print_profile"] is False, "Profile opt-out was not passed to worker")
+        legacy = {key: value for key, value in saved.items() if key not in ("cpu_priority", "remove_print_profile")}
         config["compression"] = legacy
         check(ui.load_settings() == CompressionSettings(**legacy), "Older settings were not loaded with low priority")
         config["compression"] = {**legacy, "cpu_priority": ["high"]}
@@ -328,6 +338,51 @@ def compress_and_measure(args, kwargs):
         launch.assert_called_once()
         check(launch.call_args.kwargs["priority"] == "normal", "The worker ignored normal priority")
         print("PASS: the Calibre worker can also launch with normal priority")
+
+
+def check_ebook_pdf(worker, db, book_id, root, plugin_path, digest):
+    from calibre_plugins.bookpress.settings import CompressionSettings
+
+    settings = CompressionSettings()
+    check(settings.mode == "ebook" and "PDF·EPUB" in settings.summary(), settings.summary())
+    books = [(book_id, "Reading", fmt) for fmt in ("PDF", "EPUB", "AZW3")]
+    out = root / "default"
+    out.mkdir()
+    result = worker.export_books(db, books, out, settings.mode, plugin_path, abort=Event(), log=Mock(),
+                                 notifications=Queue())
+    check(result[:3] == (3, 0, 0), result)
+    for name in ("*_ebook.pdf", "*_ebook.epub", "*_recommended.azw3"):
+        check(len(list(out.glob(name))) == 1, name)
+
+    def run(minimum=10):
+        return worker.export_books(db, books[:1], None, settings.mode, plugin_path, abort=Event(), log=Mock(),
+                                   notifications=Queue(), minimum_savings=minimum, backup_folder=root)
+
+    result = run(100)
+    check(result[:3] == (0, 1, 0) and db.format_hash(book_id, "PDF") == digest, result)
+    metadata = db.format_metadata
+    calls = []
+
+    def bad_metadata(*args, **kwargs):
+        data = metadata(*args, **kwargs)
+        if kwargs.get("update_db"):
+            calls.append(data)
+            if len(calls) == 1:
+                return {**data, "size": 0}
+        return data
+
+    with patch.object(db, "format_metadata", side_effect=bad_metadata):
+        result = run()
+    check(result[:3] == (0, 0, 1) and len(calls) == 2, result)
+    check(db.format_hash(book_id, "PDF") == digest, "Metadata failure did not roll back")
+    result = run()
+    check(result[:3] == (1, 0, 0), result)
+    backups = list(root.glob("Reading*원본*.pdf"))
+    check(len(backups) == 2 and all(worker._sha256(path) == digest for path in backups), backups)
+    check(db.format_hash(book_id, "PDF") != digest, "PDF was not replaced")
+    check(db.add_format(book_id, "PDF", str(backups[0]), replace=True, run_hooks=False), "Restore failed")
+    check(db.format_hash(book_id, "PDF") == digest, "Restored PDF differs")
+    print("PASS: default PDF/EPUB/AZW3 modes, savings threshold, backups and metadata rollback")
 
 
 def main():
@@ -511,6 +566,8 @@ def main():
 
             from calibre_plugins.bookpress.worker import replace_library_format
 
+            if hasattr(worker, "_replace_pdf"):
+                check_ebook_pdf(worker, db, good, root, action.plugin_path, original["PDF"])
             compressed = pdf_outputs[0]
             add_format = db.add_format
 

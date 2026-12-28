@@ -5,8 +5,8 @@ from dataclasses import asdict, dataclass
 from calibre.utils.config import JSONConfig
 from qt.core import QComboBox, QDialog, QDialogButtonBox, QFormLayout, QSpinBox, QVBoxLayout
 
-from .engine.profiles import DEFAULT_EPUB_PNG_TO_JPEG, DEFAULT_MODE, PROFILES
-from .engine.settings import FolderPicker, mode_picker, png_to_jpeg_checkbox
+from .engine.profiles import DEFAULT_EPUB_PNG_TO_JPEG, DEFAULT_REMOVE_PRINT_PROFILE, DEFAULT_MODE, PROFILES
+from .engine.settings import FolderPicker, mode_picker, png_to_jpeg_checkbox, print_profile_checkbox
 from .worker import DEFAULT_CPU_PRIORITY, DEFAULT_MINIMUM_SAVINGS
 
 
@@ -30,6 +30,7 @@ class CompressionSettings:
     backup_folder: str = ""
     cpu_priority: str = DEFAULT_CPU_PRIORITY
     epub_png_to_jpeg: bool = DEFAULT_EPUB_PNG_TO_JPEG
+    remove_print_profile: bool = DEFAULT_REMOVE_PRINT_PROFILE
 
     @property
     def folder(self):
@@ -39,6 +40,10 @@ class CompressionSettings:
         fields = [f"압축 방식 · {PROFILES[self.mode].label}"]
         if self.destination != "export":
             fields.append(f"최소 절감률 · {self.minimum_savings}%")
+        if self.mode == "ebook":
+            fields.append("PDF·EPUB 이미지 손실 압축 · AZW3 권장 압축")
+            choice = "검증 통과 시 제거 (색상 변화 가능)" if self.remove_print_profile else "유지"
+            fields.append(f"인쇄용 색상 프로필 · {choice}")
         if self.mode != "lossless":
             choice = "켜짐" if self.epub_png_to_jpeg else "꺼짐"
             fields.append(f"EPUB PNG → JPEG · {choice}")
@@ -59,6 +64,7 @@ def load_settings():
     destination = values.get("destination")
     minimum = values.get("minimum_savings")
     cpu_priority = values.get("cpu_priority")
+    remove_print_profile = values.get("remove_print_profile")
     epub_png_to_jpeg = values.get("epub_png_to_jpeg")
     if not isinstance(cpu_priority, str) or cpu_priority not in CPU_PRIORITIES:
         cpu_priority = defaults.cpu_priority
@@ -69,6 +75,8 @@ def load_settings():
         export_folder=values["export_folder"] if isinstance(values.get("export_folder"), str) else "",
         backup_folder=values["backup_folder"] if isinstance(values.get("backup_folder"), str) else "",
         cpu_priority=cpu_priority,
+        remove_print_profile=(remove_print_profile if isinstance(remove_print_profile, bool)
+                              else defaults.remove_print_profile),
         epub_png_to_jpeg=epub_png_to_jpeg if isinstance(epub_png_to_jpeg, bool) else defaults.epub_png_to_jpeg,
     )
 
@@ -86,6 +94,7 @@ class SettingsDialog(QDialog):
         self.form = QFormLayout()
         layout.addLayout(self.form)
         self.mode = mode_picker(settings.mode)
+        self.remove_print_profile = print_profile_checkbox(settings.remove_print_profile, self.mode)
         self.epub_png_to_jpeg = png_to_jpeg_checkbox(settings.epub_png_to_jpeg, self.mode)
         self.minimum = QSpinBox()
         self.minimum.setRange(0, 100)
@@ -105,6 +114,7 @@ class SettingsDialog(QDialog):
         self.backup_folder = FolderPicker(settings.backup_folder)
         self.form.addRow("압축 방식", self.mode)
         self.form.addRow("최소 절감률", self.minimum)
+        self.form.addRow("PDF 전자책 고압축", self.remove_print_profile)
         self.form.addRow("EPUB 이미지", self.epub_png_to_jpeg)
         self.form.addRow("CPU 우선순위", self.cpu_priority)
         self.form.addRow("저장 방법", self.destination)
@@ -134,4 +144,5 @@ class SettingsDialog(QDialog):
         return CompressionSettings(self.mode.currentData(), self.minimum.value(), self.destination.currentData(),
                                    self.export_folder.path(), self.backup_folder.path(),
                                    cpu_priority=self.cpu_priority.currentData(),
+                                   remove_print_profile=self.remove_print_profile.isChecked(),
                                    epub_png_to_jpeg=self.epub_png_to_jpeg.isChecked())

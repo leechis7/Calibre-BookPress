@@ -210,7 +210,7 @@ class CompressionTests(unittest.TestCase):
         snapshot = source.read_bytes()
         with patch.object(pdf, "_verify_result", side_effect=pdf.InvalidPDFResult("invalid output")) as verify:
             with self.assertRaises(pdf.InvalidPDFResult):
-                compress(source)
+                compress(source, "recommended")
         self.assertEqual(verify.call_count, 2)
         self.assertEqual(list(self.folder.iterdir()), [source])
         self.assertEqual(source.read_bytes(), snapshot)
@@ -222,7 +222,7 @@ class CompressionTests(unittest.TestCase):
         snapshot = default.read_bytes()
         with ZipFile(source) as original:
             covers = {}
-            for mode in MODES:
+            for mode in (*MODES, "ebook"):
                 with self.subTest(mode=mode):
                     path = self.check_result(source, mode)
                     self.assertNotEqual(path, default)
@@ -235,10 +235,11 @@ class CompressionTests(unittest.TestCase):
                         covers[mode] = out.read("scan.jpg")
                         with Image.open(io.BytesIO(covers[mode])) as image:
                             image.verify()
-            self.assertEqual(len(set(covers.values())), 4)
+            self.assertEqual(len(set(covers.values())), 5)
         self.assertEqual(default.read_bytes(), snapshot)
         with ZipFile(default) as out:
-            self.assertEqual(out.read("scan.jpg"), covers["recommended"])
+            self.assertEqual(out.read("scan.jpg"), covers["ebook"])
+        self.assertEqual(default.name, "책_ebook.epub")
         self.assertIsNone(compress(default, "lossless").path)
 
     def test_invalid_files_leave_no_output(self):
@@ -256,7 +257,7 @@ class CompressionTests(unittest.TestCase):
         source = self.folder / "PNG 책.epub"
         dimensions = (1440, 980)
         make_png_epub(source, dimensions=dimensions)
-        path = self.check_result(source, "recommended")
+        path = compress(source).path
         with ZipFile(source) as original, ZipFile(path) as out:
             target = "OPS/Art/한 글-2.jpg"
             structured_path = "%ED%95%9C%20%EA%B8%80-2.jpg"
@@ -292,6 +293,7 @@ class CompressionTests(unittest.TestCase):
 
     def test_epub_conversion_retains_png_with_opt_out_lossless_or_scripts(self):
         for name, extra, mode, options in (
+            ("ebook-opt-out", "", "ebook", {"epub_png_to_jpeg": False}),
             ("opt-out", "", "recommended", {"epub_png_to_jpeg": False}),
             ("lossless", "", "lossless", {}),
             ("scripted", "<script>const cover = '../Art/한 글.png';</script>", "recommended", {}),
@@ -355,6 +357,6 @@ class CompressionTests(unittest.TestCase):
         make_png_epub(source)
         with patch.object(epub, "_verify_archive", side_effect=epub.InvalidOutput("corrupt archive")) as verify:
             with self.assertRaises(epub.InvalidOutput):
-                compress(source)
+                compress(source, "recommended")
         self.assertEqual(verify.call_count, 2)
         self.assertEqual(list(self.folder.iterdir()), [source])
